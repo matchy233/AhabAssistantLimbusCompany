@@ -80,3 +80,18 @@ def test_reload_from_disk_keeps_unsaved_local_changes(make_config) -> None:
 
     assert twin.get_value("game_path") == "E:/Limbus/LimbusCompany.exe"
     assert twin.get_value("zoom_scale") == 125
+
+
+def test_pending_save_lands_in_the_original_directory(
+    config_sandbox: Path, make_config, tmp_path_factory, monkeypatch
+) -> None:
+    cfg = make_config()
+    cfg.set_value("game_path", "D:/Games/LimbusCompany.exe")
+
+    # 延迟写盘与退出时的 flush 可能发生在工作目录已经切换之后
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    monkeypatch.chdir(elsewhere)
+    cfg.flush()
+
+    assert not (elsewhere / "config.yaml").exists()
+    assert "LimbusCompany.exe" in (config_sandbox / "config.yaml").read_text(encoding="utf-8")

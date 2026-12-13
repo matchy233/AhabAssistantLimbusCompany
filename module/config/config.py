@@ -48,11 +48,12 @@ class Config(metaclass=SingletonMeta):
 
         # 加载版本信息
         self.version = self._load_version(version_path)
+        # 路径在构造时转成绝对路径：延迟写盘的定时器与 atexit 的 flush 可能在工作目录变化后才执行
         # 用户配置文件路径
-        self.config_path = Path(config_path)
+        self.config_path = Path(config_path).absolute()
         # example.yaml：既是带注释的模板，也是默认值的唯一来源
-        self.example_path = Path(example_path)
-        self.backup_path = Path(backup_path)
+        self.example_path = Path(example_path).absolute()
+        self.backup_path = Path(backup_path).absolute()
         # 上次与磁盘同步时 config.yaml 的内容，三方合并的基准；空字典表示以内存为准整份写入
         self._disk_base: dict = {}
 
