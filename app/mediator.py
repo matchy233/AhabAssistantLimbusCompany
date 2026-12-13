@@ -18,7 +18,8 @@ class Mediator(QObject):
     download_finished = Signal()
     warning = Signal(str)
     hdr_warning = Signal(object)
-    finished_signal = Signal()
+    # 命令行或定时启动请求（module.start_command.StartRequest），由主挂机页据此生成本轮 RunConfig
+    finished_signal = Signal(object)
     script_finished = Signal()
     kill_signal = Signal()
     pause_resume = Signal()
