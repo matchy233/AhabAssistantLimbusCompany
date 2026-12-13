@@ -43,6 +43,26 @@ def test_mirror_task_stops_after_saved_hard_run_when_new_hard_period_starts_mid_
     assert played == [False, True]
 
 
+def test_mirror_task_skips_team_added_after_start(scheme, monkeypatch):
+    cfg = scheme.cfg
+    cfg.set_team_enabled(1, True)
+    cfg.set_value("set_mirror_count", 3)
+    cfg.set_value("re_claim_rewards", False)
+    used_teams = []
+
+    def play_one(team_setting, team_num, run, *, hard):
+        used_teams.append(team_num)
+        if cfg.add_team(2):  # 第一局时在界面上新建并启用了 2 队
+            cfg.set_team_enabled(2, True)
+        return True
+
+    monkeypatch.setattr(scheme, "onetime_mir_process", play_one)
+
+    scheme.Mirror_task(RunConfig.capture(cfg))
+
+    assert used_teams == [1, 1, 1]
+
+
 def _fake_game(scheme, monkeypatch):
     screen = MagicMock()
     screen.init_handle.return_value = True
