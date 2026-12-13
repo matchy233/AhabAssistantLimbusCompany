@@ -1,0 +1,73 @@
+import time
+from pathlib import Path
+
+from module.config.run_config import RunConfig
+from tasks.base.hard_mirror import HardMirrorSwitch
+
+WEEK = 7 * 24 * 3600
+
+
+def _play(switch: HardMirrorSwitch, rounds: int) -> list[bool]:
+    """按 Mirror_task 的顺序模拟每局：先查新周期，按当前难度打完一局，再结算次数"""
+    played = []
+    for _ in range(rounds):
+        switch.check_new_period()
+        played.append(switch.hard)
+        switch.finish_one_run()
+    return played
+
+
+def _scheduled_mirror_config(make_config, *, chance: int, last_auto_change: float, hard_mirror=False):
+    cfg = make_config()
+    cfg.set_value("auto_hard_mirror", True)
+    cfg.set_value("hard_mirror", hard_mirror)
+    cfg.set_value("autodaily_task", [False, False, False, True])
+    cfg.set_value("hard_mirror_chance", chance)
+    cfg.set_value("last_auto_change", last_auto_change)
+    cfg.flush()
+    return cfg
+
+
+def test_scheduled_run_plays_remaining_hard_chances_then_normal(config_sandbox: Path, make_config):
+    cfg = _scheduled_mirror_config(make_config, chance=2, last_auto_change=time.time())
+    saved = (config_sandbox / "config.yaml").read_bytes()
+
+    played = _play(HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg), 3)
+    cfg.flush()
+
+    assert played == [True, True, False]
+    assert cfg.hard_mirror_chance == 0
+    assert (config_sandbox / "config.yaml").read_bytes() == saved
+
+
+def test_scheduled_run_starts_new_hard_period_when_it_begins(config_sandbox: Path, make_config):
+    cfg = _scheduled_mirror_config(make_config, chance=0, last_auto_change=time.time() - 2 * WEEK)
+    saved = (config_sandbox / "config.yaml").read_bytes()
+
+    played = _play(HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg), 1)
+    cfg.flush()
+
+    assert played == [True]
+    assert cfg.hard_mirror_chance == 2
+    assert (config_sandbox / "config.yaml").read_bytes() == saved
+    assert make_config().hard_mirror_chance == 2
+
+
+def test_using_up_chances_keeps_permanent_hard_mirror(config_sandbox: Path, make_config):
+    cfg = _scheduled_mirror_config(make_config, chance=1, last_auto_change=time.time(), hard_mirror=2)
+    saved = (config_sandbox / "config.yaml").read_bytes()
+
+    played = _play(HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg), 2)
+    cfg.flush()
+
+    assert played == [True, True]
+    assert cfg.hard_mirror == 2
+    assert (config_sandbox / "config.yaml").read_bytes() == saved
+
+
+def test_manual_run_with_this_session_tick_and_no_chances_stays_hard(config_sandbox: Path, make_config):
+    cfg = _scheduled_mirror_config(make_config, chance=0, last_auto_change=time.time())
+    cfg.set_temporary_flag("hard_mirror", True, permanent=False)
+
+    assert _play(HardMirrorSwitch(RunConfig.capture(cfg), cfg), 2) == [True, True]
+    assert _play(HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg), 1) == [False]

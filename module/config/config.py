@@ -653,8 +653,11 @@ class Config(metaclass=SingletonMeta):
         self.state.update(mutate)
         self.set_temporary_flag("hard_mirror", True, permanent=False)
 
-    def use_hard_mirror_chance(self) -> None:
-        """完成一局困牢后扣减剩余次数；用掉最后一次时撤销本次开启（永久开启不受影响），次数为 0 时什么都不做"""
+    def use_hard_mirror_chance(self) -> bool:
+        """完成一局困牢后扣减剩余次数；用掉最后一次时撤销本次开启（永久开启不受影响），次数为 0 时什么都不做。
+
+        返回这次是否用掉了本周期的最后一次。
+        """
         used_last = False
 
         def mutate(state: RuntimeState) -> None:
@@ -666,6 +669,7 @@ class Config(metaclass=SingletonMeta):
         self.state.update(mutate)
         if used_last:
             self.clear_session_overrides("hard_mirror")
+        return used_last
 
     @staticmethod
     def _is_state_key(key: str) -> bool:

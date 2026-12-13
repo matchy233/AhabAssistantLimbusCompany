@@ -46,7 +46,8 @@ def to_log_with_time(msg, elapsed_time):
 
 
 class Mirror:
-    def __init__(self, team_setting: TeamSetting, team_num: int):
+    def __init__(self, team_setting: TeamSetting, team_num: int, *, hard_mode: bool, no_weekly_bonuses: bool):
+        """hard_mode 与 no_weekly_bonuses 是本轮运行决定的值，由调用方传入，不读全局 cfg 的三态开关"""
         team_setting = team_setting.model_copy(deep=True)  # 避免修改原始配置
         self.logger = log
         self.team_order = team_num
@@ -84,7 +85,8 @@ class Mirror:
 
         self.start_time = time.time()
         self.first_battle = True  # 判断是否首次进入战斗，如果是则重新配队
-        self.hard_mode = cfg.hard_mirror
+        self.hard_mode = hard_mode
+        self.no_weekly_bonuses = no_weekly_bonuses
         self.hard_reward_eligible = self.hard_mode  # 第一层是否以困难模式进行
         self.use_custom_theme_pack_weight = team_setting.use_custom_theme_pack_weight  # 是否启用自定义主题包权重
         # 统计时间
@@ -618,7 +620,7 @@ class Mirror:
                     continue
                 elif auto.click_element("mirror/claim_reward/claim_rewards_assets.png"):
                     sleep(1)
-                    if cfg.no_weekly_bonuses:
+                    if self.no_weekly_bonuses:
                         bonuses = auto.find_element(
                             "mirror/claim_reward/weekly_bonuses.png",
                             find_type="image_with_multiple_targets",
@@ -1581,7 +1583,7 @@ class Mirror:
                 continue
             elif auto.click_element("mirror/claim_reward/claim_rewards_assets.png"):
                 sleep(1)
-                if cfg.no_weekly_bonuses:
+                if self.no_weekly_bonuses:
                     bonuses = auto.find_element(
                         "mirror/claim_reward/weekly_bonuses.png",
                         find_type="image_with_multiple_targets",

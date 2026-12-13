@@ -30,9 +30,12 @@ def get_day_of_week():
     return day
 
 
-def check_hard_mirror_time():
+def check_hard_mirror_time(last_auto_change: float | None = None):
+    """上次自动切换困牢之后是否已跨过首尔时间周四 05:00；不传时读全局 cfg 的记录"""
     seoul_tz = ZoneInfo("Asia/Seoul")
-    last_time = datetime.fromtimestamp(cfg.last_auto_change, seoul_tz)
+    if last_auto_change is None:
+        last_auto_change = cfg.last_auto_change
+    last_time = datetime.fromtimestamp(last_auto_change, seoul_tz)
     now_time = datetime.now(seoul_tz)
 
     if last_time >= now_time:

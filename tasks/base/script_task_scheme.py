@@ -1,6 +1,7 @@
 import platform
 import random
 from datetime import datetime
+from functools import partial
 from threading import Event
 from time import sleep, time
 
@@ -13,6 +14,7 @@ from app import mediator
 from app.windows_toast import TemplateToast, send_toast
 from module.automation import auto
 from module.config import TeamSetting, cfg
+from module.config.run_config import RunConfig
 from module.decorator.decorator import begin_and_finish_time_log
 from module.game_and_screen import game_process, screen
 from module.game_and_screen.hdr import get_monitor_hdr_info
@@ -32,9 +34,9 @@ from module.my_error.my_error import (
 from module.system_actions import (
     apply_power_keep_awake,
     execute_after_completion,
-    get_after_completion_config,
 )
 from tasks.base.back_init_menu import back_init_menu
+from tasks.base.hard_mirror import HardMirrorSwitch
 from tasks.base.make_enkephalin_module import (
     lunacy_to_enkephalin,
     make_enkephalin_module,
@@ -46,7 +48,7 @@ from tasks.daily.luxcavation import EXP_luxcavation, thread_luxcavation
 from tasks.mirror.mirror import Mirror
 from tasks.teams.team_formation import select_battle_team
 from utils.path_manager import path_manager
-from utils.utils import calculate_the_teams, check_hard_mirror_time, get_day_of_week
+from utils.utils import calculate_the_teams, get_day_of_week
 
 
 @begin_and_finish_time_log(task_name="一次经验本")
@@ -83,15 +85,10 @@ def onetime_thread_process(combat_count: int = 1):
 
 @begin_and_finish_time_log(task_name="一次镜牢")
 # 一次镜牢的过程
-def onetime_mir_process(team_setting: TeamSetting, team_num: int):
-    # 实时检查是否需要切换到困难镜牢
-    if cfg.auto_hard_mirror and check_hard_mirror_time():
-        log.info("检测到新的困牢周期，实时切换困难镜牢，设置困牢次数为3")
-        cfg.start_hard_mirror_period(datetime.now().timestamp())
-
+def onetime_mir_process(team_setting: TeamSetting, team_num: int, *, hard: bool, no_weekly_bonuses: bool):
     # 进行一次镜牢
     try:
-        mirror_adventure = Mirror(team_setting, team_num)
+        mirror_adventure = Mirror(team_setting, team_num, hard_mode=hard, no_weekly_bonuses=no_weekly_bonuses)
         if mirror_adventure.run():
             del mirror_adventure
             mirror_adventure = None
@@ -105,15 +102,15 @@ def onetime_mir_process(team_setting: TeamSetting, team_num: int):
         return False
 
 
-def to_get_reward():
-    if not (cfg.claim_mission_rewards or cfg.claim_battle_pass_rewards or cfg.claim_mail_rewards):
+def to_get_reward(run: RunConfig):
+    if not (run.claim_mission_rewards or run.claim_battle_pass_rewards or run.claim_mail_rewards):
         return
     back_init_menu()
-    if cfg.claim_mission_rewards or cfg.claim_battle_pass_rewards:
-        if not get_pass_prize(claim_missions=cfg.claim_mission_rewards, claim_rewards=cfg.claim_battle_pass_rewards):
+    if run.claim_mission_rewards or run.claim_battle_pass_rewards:
+        if not get_pass_prize(claim_missions=run.claim_mission_rewards, claim_rewards=run.claim_battle_pass_rewards):
             return
         back_init_menu()
-    if cfg.claim_mail_rewards:
+    if run.claim_mail_rewards:
         get_mail_prize()
         back_init_menu()
 
@@ -258,18 +255,18 @@ def _single_combat_run(exp_times, thread_times):
         onetime_thread_process()
 
 
-def Daily_task_wrapper(get_reward=None):
+def Daily_task_wrapper(run: RunConfig, get_reward=None):
     def wrapper():
         back_init_menu()
         make_enkephalin_module()
-        exp_times = cfg.set_EXP_count
+        exp_times = run.set_EXP_count
         if get_reward and get_reward == "EXP":
             exp_times -= 1
-        thread_times = cfg.set_thread_count
+        thread_times = run.set_thread_count
         if get_reward and get_reward == "thread":
             thread_times -= 1
-        if cfg.use_continuous_combat and cfg.use_continuous_combat_select > 0:
-            max_times = cfg.use_continuous_combat_select
+        if run.use_continuous_combat and run.use_continuous_combat_select > 0:
+            max_times = run.use_continuous_combat_select
             _batch_combat(onetime_EXP_process, exp_times, max_times)
             _batch_combat(onetime_thread_process, thread_times, max_times)
         else:
@@ -278,18 +275,21 @@ def Daily_task_wrapper(get_reward=None):
     return wrapper
 
 
-def Buy_enkephalin():
-    times = cfg.set_lunacy_to_enkephalin
+def Buy_enkephalin(run: RunConfig):
+    times = run.set_lunacy_to_enkephalin
     back_init_menu()
     lunacy_to_enkephalin(times=times)
 
 
-def Mirror_task():
+def Mirror_task(run: RunConfig):
+    # 本局打困难还是普通由 hard_mirror 决定，不读全局 cfg.hard_mirror（定时任务不继承界面上的“仅本次”勾选）
+    hard_mirror = HardMirrorSwitch(run, cfg)
+    hard_mirror.check_new_period()
     # 判断执行镜牢任务的次数
-    mir_times = cfg.set_mirror_count
-    if cfg.infinite_dungeons:
+    mir_times = run.set_mirror_count
+    if run.infinite_dungeons:
         mir_times = 9999
-    if cfg.save_rewards and cfg.hard_mirror:
+    if run.save_rewards and hard_mirror.hard:
         mir_times = 1
         log.info("启用了保存困牢奖励，将只执行一次困牢，并且不结算")
     finish_times = 0
@@ -297,9 +297,10 @@ def Mirror_task():
     cfg.normalize_and_sync_team_state(persist=False)
     # 开始执行镜牢任务
     while mir_times > 0:
+        hard_mirror.check_new_period()
         # 检测配置的队伍能否顺利执行
         useful = False
-        hard = bool(cfg.hard_mirror)
+        hard = hard_mirror.hard
         teams_be_select = cfg.get_value("teams_be_select")
         for index in (i for i, t in enumerate(teams_be_select) if t is True):
             team_setting = cfg.config.teams[f"{index + 1}"]
@@ -322,44 +323,51 @@ def Mirror_task():
         team_setting = cfg.config.teams[f"{team_num}"]
         # 如果该队伍固定了用途，且用途不符合当前情况，将队首队伍轮转到队尾
         if team_setting.fixed_team_use:
-            if (team_setting.fixed_team_use_select == 0 and not cfg.hard_mirror) or (
-                team_setting.fixed_team_use_select == 1 and cfg.hard_mirror
+            if (team_setting.fixed_team_use_select == 0 and not hard) or (
+                team_setting.fixed_team_use_select == 1 and hard
             ):
                 cfg.rotate_team_queue()
                 continue
         # 执行一次镜牢任务，根据执行结果进行处理
-        mirror_result = onetime_mir_process(team_setting, team_num)
+        mirror_result = onetime_mir_process(
+            team_setting, team_num, hard=hard, no_weekly_bonuses=bool(run.no_weekly_bonuses)
+        )
         if mirror_result:
             cfg.rotate_team_queue()
             mir_times -= 1
-            if cfg.hard_mirror and cfg.auto_hard_mirror:
-                cfg.use_hard_mirror_chance()
+            hard_mirror.finish_one_run()
 
             # 更新进度条
             finish_times += 1
             mediator.mirror_signal.emit(finish_times, mir_times)
             msg = f"已完成 {finish_times} 次镜牢"
             log.info(msg)
-            if finish_times == 1 and cfg.re_claim_rewards:  # 完成第一次镜牢后重新领取奖励
-                to_get_reward()
+            if finish_times == 1 and run.re_claim_rewards:  # 完成第一次镜牢后重新领取奖励
+                to_get_reward(run)
 
     mediator.mirror_bar_kill_signal.emit()
-    if cfg.re_claim_rewards and finish_times > 1:
-        to_get_reward()
+    if run.re_claim_rewards and finish_times > 1:
+        to_get_reward(run)
 
 
-def script_task() -> None | int:
+def script_task(run_config: RunConfig | None = None) -> None | int:
+    """执行一轮任务。本轮跑哪些任务、结束后做什么都只看 run_config，不看运行中可能被改动的全局 cfg。
+
+    run_config 为 None 时按主界面当前设置取快照（等同手动点开始）。
+    """
+    run = run_config if run_config is not None else RunConfig.capture(cfg, source="manual")
+    log.debug(f"本轮运行来源: {run.source}")
     start_time = time()
     # 获取（启动）游戏对游戏窗口进行设置
     init_game()
     _warn_if_game_monitor_hdr_enabled()
 
-    if cfg.skip_enkephalin:
+    if run.skip_enkephalin:
         log.info("设置了跳过合成脑啡肽，将不会自动合成\nSet to skip make enkephalin, it will not to do")
-    if not cfg.simulator:
+    if not run.simulator:
         if _get_game_rendering_scale() == 2:
             log.warning("当前游戏渲染比例为低, 可能会导致识别错误, 建议设置为中或更高")
-        if cfg.set_win_size == 720:
+        if run.set_win_size == 720:
             log.warning("当前游戏分辨率为1280*720, 可能会导致识别错误或卡死, 建议设置为更高分辨率")
 
     path_manager.initialize_paths()
@@ -367,7 +375,7 @@ def script_task() -> None | int:
     log.debug(f"初始化图片路径: {path_manager.pic_path}")
     retry_monitor.start()
 
-    if cfg.resonate_with_Ahab:
+    if run.resonate_with_Ahab:
         Resonate_with_Ahab()
 
     # 如果是战斗中，先处理战斗
@@ -377,25 +385,25 @@ def script_task() -> None | int:
 
     task_list = []
     # 执行日常刷本任务
-    if cfg.daily_task:
-        task_list.append(Daily_task_wrapper(get_reward=get_reward))
+    if run.daily_task:
+        task_list.append(Daily_task_wrapper(run, get_reward=get_reward))
 
     # 执行奖励领取任务
-    if cfg.get_reward:
-        task_list.append(to_get_reward)
+    if run.get_reward:
+        task_list.append(partial(to_get_reward, run))
 
     # 执行狂气换饼任务
-    if cfg.buy_enkephalin:
-        task_list.append(Buy_enkephalin)
+    if run.buy_enkephalin:
+        task_list.append(partial(Buy_enkephalin, run))
 
     # 执行镜牢任务
-    if cfg.mirror:
-        task_list.append(Mirror_task)
+    if run.mirror:
+        task_list.append(partial(Mirror_task, run))
 
     for task in task_list:
         task()
 
-    if cfg.set_reduce_miscontact and not cfg.simulator:
+    if run.set_reduce_miscontact and not run.simulator:
         # 任务已结束，这里只恢复游戏窗口样式，避免把前台重新切回游戏。
         screen.reset_win(activate=False)
 
@@ -414,7 +422,7 @@ def script_task() -> None | int:
         ["所有任务已完成", run_time],
         template=TemplateToast.NormalTemplate,
     )
-    if cfg.resonate_with_Ahab:
+    if run.resonate_with_Ahab:
         Resonate_with_Ahab()
 
     should_exit_aalc = False
@@ -422,14 +430,14 @@ def script_task() -> None | int:
         # 收尾动作可能主动关闭游戏或模拟器。先停止截图监控，避免设备消失
         # 被误判为断链并触发自动恢复，重新拉起刚关闭的模拟器。
         retry_monitor.stop()
-        actions, power_action = get_after_completion_config()
+        actions, power_action = run.after_completion
         try:
             should_exit_aalc = execute_after_completion(actions, power_action)
         except Exception:
             log.exception("脚本结束后的操作失败")
 
-    if cfg.simulator:
-        if cfg.simulator_type == 0:
+    if run.simulator:
+        if run.simulator_type == 0:
             from module.automation.input_handlers.simulator.mumu_control import (
                 MumuControl,
             )
@@ -441,10 +449,11 @@ def script_task() -> None | int:
 
 
 class my_script_task(QThread):
-    def __init__(self):
-        # 初始化，构造函数
+    def __init__(self, run_config: RunConfig | None = None):
         super().__init__()
         self.mutex = QMutex()
+        # 本轮运行的快照；None 时在线程开始执行时按主界面当前设置取快照
+        self.run_config = run_config
 
     def run(self):
         self.mutex.lock()
@@ -483,11 +492,12 @@ class my_script_task(QThread):
         self.finished_signal.emit()"""
 
     def _run(self):
-        keep_awake_enabled = bool(cfg.get_value("experimental_keep_screen_awake", False))
+        run = self.run_config if self.run_config is not None else RunConfig.capture(cfg, source="manual")
+        keep_awake_enabled = bool(run.experimental_keep_screen_awake)
         try:
             if keep_awake_enabled:
                 apply_power_keep_awake(True)
-            ret = script_task()
+            ret = script_task(run)
             if ret == 0:
                 mediator.kill_signal.emit()
         finally:
