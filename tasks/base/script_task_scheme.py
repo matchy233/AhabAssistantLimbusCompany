@@ -293,7 +293,7 @@ def Mirror_task(run: RunConfig):
         mir_times = 1
         log.info("启用了保存困牢奖励，将只执行一次困牢，并且不结算")
     finish_times = 0
-    mediator.mirror_signal.emit(0, mir_times)
+    mediator.mirror_signal.emit(0, mir_times, hard_mirror.hard)
     cfg.normalize_and_sync_team_state(persist=False)
     # 开始执行镜牢任务
     while mir_times > 0:
@@ -337,7 +337,7 @@ def Mirror_task(run: RunConfig):
 
             # 更新进度条
             finish_times += 1
-            mediator.mirror_signal.emit(finish_times, mir_times)
+            mediator.mirror_signal.emit(finish_times, mir_times, hard_mirror.hard)
             msg = f"已完成 {finish_times} 次镜牢"
             log.info(msg)
             if finish_times == 1 and run.re_claim_rewards:  # 完成第一次镜牢后重新领取奖励

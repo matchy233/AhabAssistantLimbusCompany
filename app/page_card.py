@@ -407,6 +407,7 @@ class PageMirror(PageCard):
         self.refresh()
         self.bar = None
         self.bar_layout = None
+        self._bar_hard = False
         self.connect_mediator()
         self.retranslateUi()
 
@@ -548,7 +549,13 @@ class PageMirror(PageCard):
 
         self.card_layout.insertWidget(self.card_layout.count() - 1, self.mirror_count)
 
-    def _create_mirror_bar(self, current: int, total: int) -> TextProgressBar:
+    def _mirror_bar_text(self, hard: bool) -> str:
+        # 难度由任务按本轮快照和自动困牢次数算出后随信号传来，不读全局 cfg.hard_mirror（定时任务、自动困牢都不改它）
+        if hard:
+            return self.tr("镜 牢 进 度 ( 困 难 ) ")
+        return self.tr("镜 牢 进 度 ( 普 通 ) ")
+
+    def _create_mirror_bar(self, current: int, total: int, hard: bool) -> TextProgressBar:
         """创建进度条"""
         bar = TextProgressBar(self)
         self.bar_layout = QVBoxLayout()
@@ -563,10 +570,7 @@ class PageMirror(PageCard):
         self.card_layout.insertLayout(1, self.bar_layout)
 
         QT_TRANSLATE_NOOP("PageCard", "镜 牢 进 度 ")
-        if cfg.hard_mirror:
-            text = self.tr("镜 牢 进 度 ( 困 难 ) ")
-        else:
-            text = self.tr("镜 牢 进 度 ( 普 通 ) ")
+        text = self._mirror_bar_text(hard)
 
         if total >= 9000:
             bar.setFormat(f"{text}: %v / ∞")
@@ -579,13 +583,11 @@ class PageMirror(PageCard):
 
         return bar
 
-    def update_mirror_bar(self, current: int, total: int):
+    def update_mirror_bar(self, current: int, total: int, hard: bool):
         """更新进度条 若不存在则新建"""
+        self._bar_hard = hard
         if self.bar is not None:
-            if cfg.hard_mirror:
-                text = self.tr("镜 牢 进 度 ( 困 难 ) ")
-            else:
-                text = self.tr("镜 牢 进 度 ( 普 通 ) ")
+            text = self._mirror_bar_text(hard)
             if total > self.bar.maximum() and total > 0:
                 self.bar.setRange(0, total)
             self.bar.setValue(current)
@@ -603,13 +605,13 @@ class PageMirror(PageCard):
                 self.bar.setUseAni(True)
                 self.bar.setFormat(f"{text}: %v / %m")
         else:
-            self.bar = self._create_mirror_bar(current, total)
+            self.bar = self._create_mirror_bar(current, total, hard)
 
     def destroy_mirror_bar(self):
         """销毁进度条"""
         if self.bar is not None:
             log.info(
-                f"已完成{'困难镜牢' if cfg.hard_mirror else '普通镜牢'}进度 {self.bar.value() if self.bar.maximum() < 9000 else self.bar.specialValue} / {self.bar.maximum()}"
+                f"已完成{'困难镜牢' if self._bar_hard else '普通镜牢'}进度 {self.bar.value() if self.bar.maximum() < 9000 else self.bar.specialValue} / {self.bar.maximum()}"
             )
             self.bar.deleteLater()
             self.bar = None
