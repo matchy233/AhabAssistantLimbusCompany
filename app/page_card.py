@@ -42,7 +42,7 @@ from app.base_tools import BaseCheckBox, BaseComboBox
 from app.common.ui_config import get_theme_aware_text_browser_qss
 from app.language_manager import LanguageManager
 from app.widget.custom_segmented_widget import CustomSegmentedWidget
-from module.config import TeamSetting, cfg, theme_list
+from module.config import cfg, theme_list
 from module.config.team_import_export import apply_team_settings, import_team_settings
 from module.help_links import OpenExternal, ScrollTo, ShowDoc, resolve_help_link
 from module.logger import log
@@ -653,9 +653,7 @@ class PageMirror(PageCard):
             finally:
                 self.page_general.setUpdatesEnabled(True)
 
-            if cfg.config.teams.get(f"{number}", None) is None:
-                cfg.config.teams[f"{number}"] = TeamSetting()
-                cfg.normalize_and_sync_team_state()
+            if cfg.add_team(number):
                 theme_list.create_team_weight_config(number)
 
     def show_team_creation_menu(self):

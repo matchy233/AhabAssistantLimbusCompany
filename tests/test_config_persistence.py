@@ -32,6 +32,20 @@ def test_restart_reads_back_saved_settings(make_config) -> None:
     assert restarted.get_value("game_path") == "D:/Games/LimbusCompany.exe"
 
 
+def test_new_blank_team_survives_restart(make_config) -> None:
+    cfg = make_config()
+    new_team = len(cfg.config.teams) + 1
+
+    assert cfg.add_team(new_team) is True
+    cfg.set_team_enabled(new_team, True)
+    cfg.flush()
+
+    restarted = make_config()
+    assert str(new_team) in restarted.config.teams
+    assert new_team in restarted.team_queue()
+    assert restarted.add_team(new_team) is False
+
+
 def test_stale_process_save_keeps_settings_changed_by_another_process(make_config) -> None:
     # 两个实例各有一份内存配置，等同主桌面与桌面分身两个进程共用一个 config.yaml
     main_desktop = make_config()
@@ -95,3 +109,14 @@ def test_pending_save_lands_in_the_original_directory(
 
     assert not (elsewhere / "config.yaml").exists()
     assert "LimbusCompany.exe" in (config_sandbox / "config.yaml").read_text(encoding="utf-8")
+
+
+def test_saved_team_setting_survives_restart(config_sandbox: Path, make_config):
+    cfg = make_config()
+    team = cfg.config.teams["1"].model_copy(deep=True)
+    team.fixed_team_use = not team.fixed_team_use
+
+    cfg.set_value("1", team, config_obj=cfg.config.teams)
+    cfg.flush()
+
+    assert make_config().config.teams["1"].fixed_team_use == team.fixed_team_use

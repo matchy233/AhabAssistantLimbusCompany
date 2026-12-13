@@ -527,6 +527,15 @@ class Config(metaclass=SingletonMeta):
         """从队列中移除指定队伍"""
         self._update_team_queue(lambda queue: [value for value in queue if value != team_num])
 
+    def add_team(self, team_num: int) -> bool:
+        """该编号还没有队伍时新建空白队伍并安排保存，返回是否新建"""
+        with self._lock:
+            if str(team_num) in self.config.teams:
+                return False
+            self.config.teams[str(team_num)] = TeamSetting()
+            self._schedule_save()
+        return True
+
     def set_team_enabled(self, team_num: int, enabled: bool) -> None:
         """启用/禁用指定队伍（将其加入或移出队列）"""
 
