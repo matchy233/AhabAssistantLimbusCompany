@@ -53,6 +53,7 @@ def run_scenario() -> None:
     cfg.flush()
 
     import tasks.base.script_task_scheme as scheme
+    from module import system_actions
     from module.game_and_screen import screen
     from module.system_actions import get_after_completion_config
 
@@ -97,6 +98,13 @@ def run_scenario() -> None:
     _wait_until(app, lambda: len(received) == 1)
     states["scheduled_running"] = main_window_state()
 
+    # 运行中收到不存在的定时任务：不排队，也不挂起正在运行任务的结束后操作
+    window.command_start(["main.py", "start", "--exit", "autodaily99"])
+    unknown_schedule = {
+        "queued": len(window._pending_start_commands),
+        "completion_actions_suspended": system_actions._completion_actions_suspended.is_set(),
+    }
+
     left.link_start_button.button.click()  # 用户中途停止定时任务
     _wait_until(app, lambda: not left.my_script.isRunning())
     states["scheduled_stopped"] = main_window_state()
@@ -105,7 +113,10 @@ def run_scenario() -> None:
     _wait_until(app, lambda: len(received) == 2 and not left.my_script.isRunning())
     states["manual_finished"] = main_window_state()
 
-    sys.stdout.write(json.dumps({"received": received, "states": states}, ensure_ascii=False) + "\n")
+    sys.stdout.write(
+        json.dumps({"received": received, "states": states, "unknown_schedule": unknown_schedule}, ensure_ascii=False)
+        + "\n"
+    )
     sys.stdout.flush()
     _exit_without_teardown()
 
@@ -147,6 +158,7 @@ def test_scheduled_start_leaves_main_window_and_next_manual_start_alone(tmp_path
     outcome = json.loads(result.stdout.strip().splitlines()[-1])
 
     scheduled, manual = outcome["received"]
+    assert outcome["unknown_schedule"] == {"queued": 0, "completion_actions_suspended": False}
     assert scheduled == {
         "source": "schedule:autodaily2",
         "tasks": {"daily_task": False, "get_reward": True, "buy_enkephalin": False, "mirror": False},

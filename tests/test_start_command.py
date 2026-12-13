@@ -12,7 +12,8 @@ from module.start_command import StartRequest, parse_start_command, run_config_f
         (["aalc", "start"], StartRequest(start=True)),
         (["aalc", "start", "--exit", "autodaily"], StartRequest(start=True, schedule_id="autodaily")),
         (["aalc", "start", "--exit", "autodaily4"], StartRequest(start=True, schedule_id="autodaily4")),
-        (["aalc", "start", "--exit", "autodaily9"], StartRequest(start=True, schedule_id="autodaily9")),
+        # 不存在的定时任务：不启动
+        (["aalc", "start", "--exit", "autodaily9"], StartRequest()),
         (["aalc", "start", "--exit", "0"], StartRequest(start=True, after_completion=([], "none"))),
         (["aalc", "start", "--exit", "3"], StartRequest(start=True, after_completion=([], "shutdown"))),
         (
@@ -60,8 +61,8 @@ def test_scheduled_start_runs_the_schedule_and_exit_number_only_changes_this_run
     assert (cfg.daily_task, cfg.mirror) == (True, False)
 
 
-def test_unknown_schedule_is_skipped(config_sandbox: Path, make_config, caplog: pytest.LogCaptureFixture):
-    cfg = make_config()
-
-    assert run_config_for_request(cfg, parse_start_command(["aalc", "start", "--exit", "autodaily9"])) is None
-    assert "找不到定时任务 autodaily9" in caplog.text
+def test_unknown_schedule_is_logged_and_cannot_be_requested(caplog: pytest.LogCaptureFixture):
+    assert not parse_start_command(["aalc", "start", "--exit", "autodaily99"]).start
+    assert "找不到定时任务 autodaily99" in caplog.text
+    with pytest.raises(ValueError):
+        StartRequest(start=True, schedule_id="autodaily99")

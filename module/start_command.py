@@ -22,9 +22,13 @@ DEFAULT_EXIT_TYPE = 5
 class StartRequest:
     start: bool = False
     schedule_id: str | None = None
-    """--exit 后跟 autodaily* 时的定时任务名（可能是不存在的定时任务，由 run_config_for_request 处理）"""
+    """--exit 后跟 autodaily* 时的定时任务名，只能是 SCHEDULE_IDS 之一"""
     after_completion: tuple[list[str], str] | None = None
     """--exit 后跟数字时对应的结束后操作；None 表示沿用当前设置"""
+
+    def __post_init__(self) -> None:
+        if self.schedule_id is not None and self.schedule_id not in SCHEDULE_IDS:
+            raise ValueError(f"未知的定时任务 {self.schedule_id!r}")
 
 
 def _legacy_exit_to_after_completion(exit_type: int) -> tuple[list[str], str]:
@@ -46,7 +50,11 @@ def _parse_exit_value(value: str | None) -> tuple[int, bool]:
 
 
 def parse_start_command(argv: Sequence[str]) -> StartRequest:
-    """解析完整的 argv（argv[0] 是程序路径）；--exit 只在 start 之后才生效"""
+    """解析完整的 argv（argv[0] 是程序路径）；--exit 只在 start 之后才生效。
+
+    定时任务名不存在时记录错误并返回不启动的请求：这样的请求不会排队，
+    也就不会挂起正在运行的任务原定的结束后操作。
+    """
     start = False
     schedule_id = None
     after_completion = None
@@ -60,6 +68,9 @@ def parse_start_command(argv: Sequence[str]) -> StartRequest:
         elif arg == "--exit" and start:
             value = args[index] if index < len(args) else None
             if value is not None and value.startswith("autodaily"):
+                if value not in SCHEDULE_IDS:
+                    log.error(f"找不到定时任务 {value}，本次启动已跳过")
+                    return StartRequest()
                 schedule_id = value
                 index += 1
                 continue
@@ -69,12 +80,9 @@ def parse_start_command(argv: Sequence[str]) -> StartRequest:
     return StartRequest(start=start, schedule_id=schedule_id, after_completion=after_completion)
 
 
-def run_config_for_request(cfg: Config, request: StartRequest) -> RunConfig | None:
-    """按启动请求生成本轮 RunConfig；定时任务不存在时记录错误并返回 None（本次不启动）"""
+def run_config_for_request(cfg: Config, request: StartRequest) -> RunConfig:
+    """按启动请求生成本轮 RunConfig"""
     if request.schedule_id is not None:
-        if request.schedule_id not in SCHEDULE_IDS:
-            log.error(f"找不到定时任务 {request.schedule_id}，本次启动已跳过")
-            return None
         return RunConfig.for_schedule(cfg, request.schedule_id)
     overrides = None
     if request.after_completion is not None:

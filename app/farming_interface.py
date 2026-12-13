@@ -678,9 +678,7 @@ class FarmingInterfaceLeft(QWidget):
         if self.link_start_button.get_text() != "Link Start!":
             log.warning("启动按钮状态与脚本线程不一致，已恢复为空闲状态后继续定时启动")
             self._on_script_finished()
-        run = run_config_for_request(cfg, request)
-        if run is not None:
-            self.start_run(run)
+        self.start_run(run_config_for_request(cfg, request))
 
     def _on_script_finished(self):
         # 自然结束只做 UI 收尾；不要复用“手动停止”入口，否则会重复触发窗口清理。
