@@ -74,3 +74,34 @@ def test_manual_run_with_this_session_tick_and_no_chances_stays_hard(config_sand
 
     assert _play(HardMirrorSwitch(RunConfig.capture(cfg), cfg), 2) == [True, True]
     assert _play(HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg), 1) == [False]
+
+
+def test_scheduled_run_using_up_chances_keeps_this_session_tick_from_main_window(config_sandbox: Path, make_config):
+    cfg = _scheduled_mirror_config(make_config, chance=1, last_auto_change=time.time())
+    cfg.set_temporary_flag("hard_mirror", True, permanent=False)  # 主界面为下次手动运行勾了“仅本次”
+
+    switch = HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg)
+    switch.prepare_start()
+
+    assert _play(switch, 2) == [True, False]
+    assert cfg.hard_mirror_chance == 0
+    assert RunConfig.capture(cfg).hard_mirror == 1
+
+
+@pytest.mark.parametrize(
+    ("schedule_id", "ticks_this_session"),
+    [(None, True), ("autodaily", False)],
+    ids=["manual", "schedule"],
+)
+def test_new_hard_period_ticks_this_session_only_for_manual_runs(
+    config_sandbox: Path, make_config, schedule_id, ticks_this_session
+):
+    cfg = _scheduled_mirror_config(make_config, chance=0, last_auto_change=time.time() - 2 * WEEK)
+    run = RunConfig.for_schedule(cfg, schedule_id) if schedule_id else RunConfig.capture(cfg)
+
+    switch = HardMirrorSwitch(run, cfg)
+    switch.prepare_start()
+
+    assert _play(switch, 1) == [True]
+    assert cfg.hard_mirror_chance == 2
+    assert (RunConfig.capture(cfg).hard_mirror == 1) is ticks_this_session

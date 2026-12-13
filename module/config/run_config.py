@@ -57,6 +57,10 @@ class RunConfig:
         return cls.capture(cfg, source=f"schedule:{schedule_id}", overrides=overrides)
 
     @property
+    def is_schedule(self) -> bool:
+        return self.source.startswith("schedule:")
+
+    @property
     def after_completion(self) -> tuple[list[str], str]:
         return normalize_after_completion_config(
             self._settings.after_completion_actions, self._settings.after_completion_power_action

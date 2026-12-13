@@ -47,7 +47,6 @@ from module.after_completion_types import (
 from module.automation import auto
 from module.config import TeamSetting, cfg
 from module.config.run_config import RunConfig
-from module.config.runtime_state import DEFAULT_TIMESTAMP
 from module.game_and_screen import screen
 from module.hotkey_listener import ExactGlobalHotKeys
 from module.logger import log
@@ -59,7 +58,6 @@ from module.system_actions import (
 )
 from tasks.base.hard_mirror import HardMirrorSwitch
 from tasks.base.script_task_scheme import my_script_task
-from utils.utils import check_hard_mirror_time
 
 
 class AfterCompletionActionEditor(FlyoutViewBase):
@@ -564,19 +562,8 @@ class FarmingInterfaceLeft(QWidget):
             return False
 
         if run.mirror:
-            # 判断是否启用了自动切换困牢
-            if run.auto_hard_mirror:
-                from datetime import datetime
-
-                if cfg.last_auto_change == DEFAULT_TIMESTAMP:
-                    cfg.set_value("last_auto_change", datetime.now().timestamp())
-                if check_hard_mirror_time():
-                    log.info("识别到新的困牢周期，自动切换困难镜牢，设置困牢次数为3")
-                    cfg.start_hard_mirror_period(datetime.now().timestamp())
-                # 本周期的困牢次数还没用完（例如重启过 AALC）时，本次运行继续开启困难模式
-                if cfg.hard_mirror_chance > 0:
-                    cfg.set_temporary_flag("hard_mirror", True, permanent=False)
-                    log.debug(f"困难镜牢模式启用中，剩余次数：{cfg.hard_mirror_chance}")
+            hard_mirror = HardMirrorSwitch(run, cfg)
+            hard_mirror.prepare_start()
 
             # 检查队伍配置状况
             teams_be_select = sum(1 for team in cfg.teams_be_select if team)
@@ -600,7 +587,7 @@ class FarmingInterfaceLeft(QWidget):
 
             # 检测配置的队伍能否顺利执行
             useful = False
-            hard = HardMirrorSwitch(run, cfg).hard
+            hard = hard_mirror.hard
             teams_be_select = cfg.get_value("teams_be_select")
             for index in (i for i, t in enumerate(teams_be_select) if t is True):
                 team_setting: TeamSetting = cfg.config.teams[f"{index + 1}"]

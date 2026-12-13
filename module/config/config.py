@@ -643,19 +643,24 @@ class Config(metaclass=SingletonMeta):
         self.clear_session_overrides(key)
         self.set_value(key, FLAG_PERMANENT if checked else False)
 
-    def start_hard_mirror_period(self, now: float) -> None:
-        """自动切换困牢进入新周期：记下切换时间、重置剩余次数，并在本次运行期间开启困难镜牢"""
+    def start_hard_mirror_period(self, now: float, *, update_session_override: bool = True) -> None:
+        """自动切换困牢进入新周期：记下切换时间、重置剩余次数，并在本次运行期间开启困难镜牢。
+
+        update_session_override=False 时只改运行时状态，不动界面上的“仅本次”勾选（定时任务用）。
+        """
 
         def mutate(state: RuntimeState) -> None:
             state.last_auto_change = now
             state.hard_mirror_chance = HARD_MIRROR_CHANCES_PER_PERIOD
 
         self.state.update(mutate)
-        self.set_temporary_flag("hard_mirror", True, permanent=False)
+        if update_session_override:
+            self.set_temporary_flag("hard_mirror", True, permanent=False)
 
-    def use_hard_mirror_chance(self) -> bool:
+    def use_hard_mirror_chance(self, *, update_session_override: bool = True) -> bool:
         """完成一局困牢后扣减剩余次数；用掉最后一次时撤销本次开启（永久开启不受影响），次数为 0 时什么都不做。
 
+        update_session_override=False 时只扣次数，不撤销界面上的“仅本次”勾选（定时任务用）。
         返回这次是否用掉了本周期的最后一次。
         """
         used_last = False
@@ -667,7 +672,7 @@ class Config(metaclass=SingletonMeta):
                 used_last = state.hard_mirror_chance == 0
 
         self.state.update(mutate)
-        if used_last:
+        if used_last and update_session_override:
             self.clear_session_overrides("hard_mirror")
         return used_last
 
