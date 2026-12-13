@@ -6,6 +6,7 @@ import numpy as np
 
 from module.automation import auto
 from module.config import TeamSetting, cfg
+from module.config.run_config import RunConfig
 from module.decorator.decorator import begin_and_finish_time_log
 from module.logger import log
 from module.my_error.my_error import (
@@ -46,8 +47,13 @@ def to_log_with_time(msg, elapsed_time):
 
 
 class Mirror:
-    def __init__(self, team_setting: TeamSetting, team_num: int, *, hard_mode: bool, no_weekly_bonuses: bool):
-        """hard_mode 与 no_weekly_bonuses 是本轮运行决定的值，由调用方传入，不读全局 cfg 的三态开关"""
+    def __init__(self, team_setting: TeamSetting, team_num: int, run: RunConfig | None = None, *, hard_mode: bool):
+        """hard_mode 由调用方按本轮运行决定；结算相关的开关读本轮快照 run，运行中改设置不影响这一局。
+
+        run 为 None 时按当前设置取快照。
+        """
+        if run is None:
+            run = RunConfig.capture(cfg)
         team_setting = team_setting.model_copy(deep=True)  # 避免修改原始配置
         self.logger = log
         self.team_order = team_num
@@ -86,7 +92,9 @@ class Mirror:
         self.start_time = time.time()
         self.first_battle = True  # 判断是否首次进入战斗，如果是则重新配队
         self.hard_mode = hard_mode
-        self.no_weekly_bonuses = no_weekly_bonuses
+        self.no_weekly_bonuses = bool(run.no_weekly_bonuses)
+        self.save_rewards = run.save_rewards
+        self.single_bonuses = run.hard_mirror_single_bonuses
         self.hard_reward_eligible = self.hard_mode  # 第一层是否以困难模式进行
         self.use_custom_theme_pack_weight = team_setting.use_custom_theme_pack_weight  # 是否启用自定义主题包权重
         # 统计时间
@@ -108,6 +116,11 @@ class Mirror:
         self.pass_coins = None
 
         self.bequest_from_the_previous_game = False
+
+    @property
+    def saves_hard_rewards(self) -> bool:
+        """结算时是否保存困牢奖励不领：第一层以困难模式进行，且本轮快照开启了 save_rewards"""
+        return self.hard_reward_eligible and self.save_rewards
 
     def _time_call(self, fn, *args, **kwargs):
         """调用 fn 并返回 (result, elapsed_time)，用于显式计时替代装饰器返回值。"""
@@ -607,7 +620,7 @@ class Mirror:
                 ):
                     continue
             else:
-                if self.hard_reward_eligible and cfg.save_rewards:
+                if self.saves_hard_rewards:
                     auto.click_element("mirror/claim_reward/claim_rewards_assets.png")
                     sleep(1)
                     pos = auto.find_element(
@@ -630,7 +643,7 @@ class Mirror:
                             for _ in range(len(bonuses)):
                                 position = bonuses.pop(-1)
                                 auto.mouse_click(position[0], position[1])
-                    if cfg.hard_mirror_single_bonuses:
+                    if self.single_bonuses:
                         log.debug("开启了困牢单次领取奖励，如果存在多次奖励，则将单次领取")
                         sleep(1)
                         bonuses = auto.find_element(
@@ -1570,7 +1583,7 @@ class Mirror:
                 model="clam",
             ):
                 continue
-            if self.hard_reward_eligible and cfg.save_rewards:
+            if self.saves_hard_rewards:
                 auto.click_element("mirror/claim_reward/claim_rewards_assets.png")
                 sleep(1)
                 pos = auto.find_element(
@@ -1593,7 +1606,7 @@ class Mirror:
                         for _ in range(len(bonuses)):
                             position = bonuses.pop(-1)
                             auto.mouse_click(position[0], position[1])
-                if cfg.hard_mirror_single_bonuses:
+                if self.single_bonuses:
                     bonuses = auto.find_element(
                         "mirror/claim_reward/weekly_bonuses.png",
                         find_type="image_with_multiple_targets",

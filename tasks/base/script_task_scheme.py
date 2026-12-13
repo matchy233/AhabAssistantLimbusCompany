@@ -85,10 +85,10 @@ def onetime_thread_process(combat_count: int = 1):
 
 @begin_and_finish_time_log(task_name="一次镜牢")
 # 一次镜牢的过程
-def onetime_mir_process(team_setting: TeamSetting, team_num: int, *, hard: bool, no_weekly_bonuses: bool):
+def onetime_mir_process(team_setting: TeamSetting, team_num: int, run: RunConfig, *, hard: bool):
     # 进行一次镜牢
     try:
-        mirror_adventure = Mirror(team_setting, team_num, hard_mode=hard, no_weekly_bonuses=no_weekly_bonuses)
+        mirror_adventure = Mirror(team_setting, team_num, run, hard_mode=hard)
         if mirror_adventure.run():
             del mirror_adventure
             mirror_adventure = None
@@ -329,9 +329,7 @@ def Mirror_task(run: RunConfig):
                 cfg.rotate_team_queue()
                 continue
         # 执行一次镜牢任务，根据执行结果进行处理
-        mirror_result = onetime_mir_process(
-            team_setting, team_num, hard=hard, no_weekly_bonuses=bool(run.no_weekly_bonuses)
-        )
+        mirror_result = onetime_mir_process(team_setting, team_num, run, hard=hard)
         if mirror_result:
             cfg.rotate_team_queue()
             mir_times -= 1
