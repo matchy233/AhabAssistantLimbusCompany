@@ -62,7 +62,7 @@ class Handle:
     def hwnd(self) -> int:
         """获取窗口句柄"""
         if self._hwnd == 0:
-            if cfg.config.simulator:
+            if cfg.simulator:
                 log.debug("模拟器模式下无法获取窗口句柄", stacklevel=3)
             else:
                 self.init_handle()

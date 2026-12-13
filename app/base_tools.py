@@ -154,11 +154,7 @@ class BaseCheckBox(BaseLayout):
     def _load_initial_state(self) -> None:
         value = cfg.get_value(self.config_name)
         if value is not None:
-            if self.temporary and value < 2:
-                self.check_box.setChecked(False)
-                self.on_toggle(False)
-            else:
-                self.check_box.setChecked(value)
+            self.check_box.setChecked(bool(value))
         elif "the_team_" in self.config_name:
             number = int(self.config_name.split("_")[-1])
             teams_be_select = cfg.get_value("teams_be_select")
@@ -196,9 +192,10 @@ class BaseCheckBox(BaseLayout):
             self.load()
             return
         if cfg.get_value(self.config_name) is not None:
-            if self.temporary and right_clicked is True:
-                checked = 2 * checked
-            cfg.set_value(self.config_name, checked)
+            if self.temporary:
+                cfg.set_temporary_flag(self.config_name, checked, permanent=right_clicked is True)
+            else:
+                cfg.set_value(self.config_name, checked)
         elif self.config_name.startswith("the_team_"):
             team_num = int(self.config_name.split("_")[-1])
             cfg.set_team_enabled(team_num, checked)

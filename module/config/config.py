@@ -3,7 +3,8 @@ import copy
 import io
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from time import localtime, strftime, time
 from typing import Any, Optional
@@ -25,6 +26,13 @@ from .file_io import atomic_write_text, file_lock, newest_first
 from .runtime_state import FACADE_KEYS, LEGACY_QUEUE_FIELDS, RuntimeState, RuntimeStateStore, pop_legacy_runtime_state
 
 RUNTIME_STATE_FILE = "runtime_state.yaml"
+
+# 三态开关：0/False 关，1 仅本次运行 AALC 期间有效，2 永久。
+# config.yaml 里只会出现 0 与 2；“仅本次”的 1 只存在于会话覆盖中，重启即失效。
+TEMPORARY_FLAG_KEYS = ("hard_mirror", "no_weekly_bonuses")
+FLAG_THIS_SESSION = 1
+FLAG_PERMANENT = 2
+HARD_MIRROR_CHANCES_PER_PERIOD = 3
 
 
 def three_way_merge(base: dict, ours: dict, theirs: dict) -> dict:
@@ -61,6 +69,8 @@ class Config(metaclass=SingletonMeta):
         self.state = RuntimeStateStore(self.config_path.with_name(RUNTIME_STATE_FILE))
         # 上次与磁盘同步时 config.yaml 的内容，三方合并的基准；空字典表示以内存为准整份写入
         self._disk_base: dict = {}
+        # 整体替换而不原地修改，读取方因此无需加锁
+        self._session_overrides: dict[str, Any] = {}
 
         # 默认值全部来自 example.yaml（单一来源）；ConfigModel 只负责类型与校验，不再硬编码默认值
         self._defaults: dict = self._load_default_config()
@@ -276,6 +286,7 @@ class Config(metaclass=SingletonMeta):
                 loaded_config["config_version"] = self.config.config_version
                 self._old_version_cfg_upgrade(saved_version, loaded_config)
             self._migrate_runtime_state(loaded_config)
+            self._drop_session_flags(loaded_config)
             # 使用更新后的配置初始化 Config 对象
             self.config = ConfigModel(**{**self._defaults, **loaded_config})
             # 成功加载后保存当前文件为备份
@@ -354,6 +365,13 @@ class Config(metaclass=SingletonMeta):
         legacy = pop_legacy_runtime_state(loaded_config)
         if legacy:
             self.state.adopt_legacy(legacy)
+
+    @staticmethod
+    def _drop_session_flags(loaded_config: dict) -> None:
+        """旧版本会把“仅本次”的 1（True）写进 config.yaml，启动时一律视为关闭"""
+        for key in TEMPORARY_FLAG_KEYS:
+            if key in loaded_config and loaded_config[key] != FLAG_PERMANENT:
+                loaded_config[key] = False
 
     def _save_config(self) -> None:
         """保存到配置文件（立即写盘）。
@@ -437,6 +455,9 @@ class Config(metaclass=SingletonMeta):
         """获取配置项的值。用户设置返回其指针；运行时状态与派生的旧队列字段返回拷贝。"""
         if config_obj is not None:
             return getattr(config_obj, key, default)
+        overrides = self._session_overrides
+        if key in overrides:
+            return copy.deepcopy(overrides[key])
         if key in FACADE_KEYS:
             return self.team_queue() if key == "teams_active_queue" else self.state.get_value(key, default)
         if key in LEGACY_QUEUE_FIELDS:
@@ -557,6 +578,92 @@ class Config(metaclass=SingletonMeta):
             self._schedule_save()
         return True
 
+    def set_session_overrides(self, overrides: Mapping[str, Any]) -> None:
+        """设置只在本进程读取时生效、永不写入 config.yaml 的临时值，与已有覆盖合并。
+
+        用于“仅本次”的勾选、一次性的结束后操作、桌面分身的键鼠方式等。键必须是
+        config.yaml 中的设置项（否则 KeyError），值按字段类型校验（否则 ValidationError），
+        任一项不合法时整批都不生效。
+        """
+        with self._lock:
+            probe = self.config.model_copy()
+            validated: dict[str, Any] = {}
+            for key, value in overrides.items():
+                if key not in ConfigModel.model_fields:
+                    raise KeyError(f"没有设置项 {key!r}；会话覆盖只能用于 config.yaml 中的设置")
+                setattr(probe, key, copy.deepcopy(value))
+                validated[key] = getattr(probe, key)
+            self._session_overrides = {**self._session_overrides, **validated}
+
+    def clear_session_overrides(self, *keys: str) -> None:
+        """清除指定键的会话覆盖；不传键时全部清除"""
+        with self._lock:
+            if keys:
+                self._session_overrides = {k: v for k, v in self._session_overrides.items() if k not in keys}
+            else:
+                self._session_overrides = {}
+
+    def get_session_overrides(self) -> dict[str, Any]:
+        return copy.deepcopy(self._session_overrides)
+
+    @contextmanager
+    def session_overrides(self, overrides: Mapping[str, Any]) -> Iterator[None]:
+        """在 with 块内叠加会话覆盖，退出时恢复为进入前的覆盖"""
+        with self._lock:
+            previous = self._session_overrides
+            self.set_session_overrides(overrides)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._session_overrides = previous
+
+    def effective_settings(self) -> ConfigModel:
+        """当前生效设置（已叠加会话覆盖）的独立深拷贝，修改它不影响 cfg"""
+        with self._lock:
+            return self.config.model_copy(update=copy.deepcopy(self._session_overrides), deep=True)
+
+    def set_temporary_flag(self, key: str, checked: bool, *, permanent: bool) -> None:
+        """写入三态开关（见 TEMPORARY_FLAG_KEYS）。
+
+        勾选且 permanent 时写盘为 2；只勾选本次时放进会话覆盖、不写盘；取消勾选时写盘为关。
+        取消勾选只用于用户在界面上的操作；程序自动结束本次开启时用 clear_session_overrides，
+        否则会改掉用户永久开启的设置。
+        """
+        if key not in TEMPORARY_FLAG_KEYS:
+            raise KeyError(f"{key!r} 不是三态开关")
+        if checked and not permanent:
+            # 已永久开启时不降级为仅本次
+            if getattr(self.config, key) != FLAG_PERMANENT:
+                self.set_session_overrides({key: FLAG_THIS_SESSION})
+            return
+        self.clear_session_overrides(key)
+        self.set_value(key, FLAG_PERMANENT if checked else False)
+
+    def start_hard_mirror_period(self, now: float) -> None:
+        """自动切换困牢进入新周期：记下切换时间、重置剩余次数，并在本次运行期间开启困难镜牢"""
+
+        def mutate(state: RuntimeState) -> None:
+            state.last_auto_change = now
+            state.hard_mirror_chance = HARD_MIRROR_CHANCES_PER_PERIOD
+
+        self.state.update(mutate)
+        self.set_temporary_flag("hard_mirror", True, permanent=False)
+
+    def use_hard_mirror_chance(self) -> None:
+        """完成一局困牢后扣减剩余次数；用掉最后一次时撤销本次开启（永久开启不受影响），次数为 0 时什么都不做"""
+        used_last = False
+
+        def mutate(state: RuntimeState) -> None:
+            nonlocal used_last
+            if state.hard_mirror_chance > 0:
+                state.hard_mirror_chance -= 1
+                used_last = state.hard_mirror_chance == 0
+
+        self.state.update(mutate)
+        if used_last:
+            self.clear_session_overrides("hard_mirror")
+
     @staticmethod
     def _is_state_key(key: str) -> bool:
         return key in FACADE_KEYS or key in LEGACY_QUEUE_FIELDS
@@ -636,6 +743,7 @@ class Config(metaclass=SingletonMeta):
                 loaded_config = self.yaml.load(file)
             if loaded_config:
                 self._migrate_runtime_state(loaded_config)
+                self._drop_session_flags(loaded_config)
                 self.config = ConfigModel(**{**self._defaults, **loaded_config})
         except FileNotFoundError:
             self._schedule_save()
