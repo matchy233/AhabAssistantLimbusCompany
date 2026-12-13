@@ -719,12 +719,6 @@ class PageMirror(PageCard):
         try:
             apply_team_settings(team_num, team_setting, theme_pack_weight)
 
-            # 添加到 teams_be_select 和 teams_order
-            while len(cfg.config.teams_be_select) < team_num:
-                cfg.config.teams_be_select.append(False)
-            while len(cfg.config.teams_order) < team_num:
-                cfg.config.teams_order.append(0)
-
             # 刷新界面
             self.get_setting()
 
@@ -791,7 +785,7 @@ class PageMirror(PageCard):
 
     def refresh(self):
         mirror_teams = self.findChildren(MirrorTeamCombination)
-        teams_order = cfg.config.teams_order
+        teams_order = cfg.teams_order
         for team in mirror_teams:
             number = team.team_number
             idx = number - 1

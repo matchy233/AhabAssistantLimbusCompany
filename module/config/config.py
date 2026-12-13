@@ -3,6 +3,7 @@ import copy
 import io
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from time import localtime, strftime, time
 from typing import Any, Optional
@@ -21,6 +22,9 @@ from utils.singletonmeta import SingletonMeta
 
 from .config_typing import ConfigModel, TeamSetting
 from .file_io import atomic_write_text, file_lock, newest_first
+from .runtime_state import FACADE_KEYS, LEGACY_QUEUE_FIELDS, RuntimeState, RuntimeStateStore, pop_legacy_runtime_state
+
+RUNTIME_STATE_FILE = "runtime_state.yaml"
 
 
 def three_way_merge(base: dict, ours: dict, theirs: dict) -> dict:
@@ -54,6 +58,7 @@ class Config(metaclass=SingletonMeta):
         # example.yaml：既是带注释的模板，也是默认值的唯一来源
         self.example_path = Path(example_path).absolute()
         self.backup_path = Path(backup_path).absolute()
+        self.state = RuntimeStateStore(self.config_path.with_name(RUNTIME_STATE_FILE))
         # 上次与磁盘同步时 config.yaml 的内容，三方合并的基准；空字典表示以内存为准整份写入
         self._disk_base: dict = {}
 
@@ -76,7 +81,8 @@ class Config(metaclass=SingletonMeta):
 
         # 镜牢历史数据格式转换
         if saved_version < 1768403022:
-            team_num = len(self.get_value("teams_be_select", []))
+            # 这一版的队伍上限是 20；此时 self.config 仍是默认值，队伍数只能从 loaded_config 推出
+            team_num = 20
 
             def _calculate_time_history(time_list: list[float], count: int) -> list[float]:
                 """从每局都记录转换为只记录三种平均值"""
@@ -269,14 +275,9 @@ class Config(metaclass=SingletonMeta):
                 saved_version = loaded_config.get("config_version", 0)
                 loaded_config["config_version"] = self.config.config_version
                 self._old_version_cfg_upgrade(saved_version, loaded_config)
+            self._migrate_runtime_state(loaded_config)
             # 使用更新后的配置初始化 Config 对象
             self.config = ConfigModel(**{**self._defaults, **loaded_config})
-            queue_in_loaded_config = loaded_config.get("teams_active_queue")
-            if queue_in_loaded_config is None:
-                normalized_queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
-            else:
-                normalized_queue = self._normalize_team_queue(queue_in_loaded_config)
-            self._sync_legacy_team_state(normalized_queue)
             # 成功加载后保存当前文件为备份
             self.backup_config()
             self._save_config()
@@ -343,6 +344,16 @@ class Config(metaclass=SingletonMeta):
         except Exception as e:
             log.error(f"配置文件{path}加载错误: {e}", exc_info=True)
             raise
+
+    def _migrate_runtime_state(self, loaded_config: dict) -> None:
+        """把旧 config.yaml 里的运行时字段移到状态文件，并从 loaded_config 中删掉。
+
+        必须在随后的 _save_config 之前执行：先写状态文件、再写不含这些字段的 config.yaml，
+        中途崩溃也只会让旧字段多留一轮，不会丢数据。
+        """
+        legacy = pop_legacy_runtime_state(loaded_config)
+        if legacy:
+            self.state.adopt_legacy(legacy)
 
     def _save_config(self) -> None:
         """保存到配置文件（立即写盘）。
@@ -423,15 +434,17 @@ class Config(metaclass=SingletonMeta):
         return newest_first(f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml")
 
     def get_value(self, key: str, default: Any = None, *, config_obj: Optional[BaseModel] = None) -> Any:
-        """获取配置项的值, 如果是可变对象，则返回其指针"""
+        """获取配置项的值。用户设置返回其指针；运行时状态与派生的旧队列字段返回拷贝。"""
         if config_obj is not None:
-            value = getattr(config_obj, key, default)
-        else:
-            try:
-                value = getattr(self.config, key, default)
-            except:
-                value = default
-        return value
+            return getattr(config_obj, key, default)
+        if key in FACADE_KEYS:
+            return self.team_queue() if key == "teams_active_queue" else self.state.get_value(key, default)
+        if key in LEGACY_QUEUE_FIELDS:
+            return self._legacy_queue_view(key)
+        try:
+            return getattr(self.config, key, default)
+        except Exception:
+            return default
 
     def get_team_numbers(self) -> list[int]:
         """获取所有已配置的队伍编号，返回排序后的列表"""
@@ -460,107 +473,91 @@ class Config(metaclass=SingletonMeta):
             seen.add(team_num)
         return normalized_queue
 
-    def migrate_legacy_team_queue(self) -> list[int]:
-        """从旧的 teams_order/teams_be_select 迁移出队列顺序"""
-        team_numbers = self.get_team_numbers()
-        if not team_numbers:
-            return []
+    def team_queue(self) -> list[int]:
+        """镜牢启用队伍的执行队列（已去掉不存在的队伍），队首是下一局要用的队伍"""
+        return self._normalize_team_queue(self.state.get_value("teams_active_queue"))
 
-        teams_order = self.get_value("teams_order", []) or []
-        order_pairs: list[tuple[int, int]] = []
-        used_orders: set[int] = set()
-        for team_num in team_numbers:
-            order_index = team_num - 1
-            if order_index >= len(teams_order):
-                continue
-            order = teams_order[order_index]
-            if not isinstance(order, int) or order <= 0 or order in used_orders:
-                continue
-            order_pairs.append((order, team_num))
-            used_orders.add(order)
-
-        teams_be_select = self.get_value("teams_be_select", []) or []
-        migrated_queue = [team_num for _, team_num in sorted(order_pairs)]
-        queued_team_numbers = set(migrated_queue)
-        for team_num in team_numbers:
-            select_index = team_num - 1
-            if select_index >= len(teams_be_select):
-                continue
-            if teams_be_select[select_index] is not True or team_num in queued_team_numbers:
-                continue
-            migrated_queue.append(team_num)
-        return migrated_queue
-
-    def _sync_legacy_team_state(self, queue: list[int]) -> None:
-        """将队列状态写回 teams_be_select / teams_order 等旧字段"""
+    def _legacy_queue_view(self, key: str) -> list[bool] | list[int] | int:
+        """由队列派生旧字段 teams_be_select / teams_order / teams_be_select_num（只读）"""
+        queue = self.team_queue()
+        if key == "teams_be_select_num":
+            return len(queue)
         max_team_num = max(self.get_team_numbers(), default=0)
         teams_be_select = [False] * max_team_num
         teams_order = [0] * max_team_num
         for order, team_num in enumerate(queue, start=1):
-            if team_num <= 0 or team_num > max_team_num:
-                continue
             teams_be_select[team_num - 1] = True
             teams_order[team_num - 1] = order
+        return teams_be_select if key == "teams_be_select" else teams_order
 
-        self.unsaved_set_value("teams_active_queue", queue)
-        self.unsaved_set_value("teams_be_select", teams_be_select)
-        self.unsaved_set_value("teams_order", teams_order)
-        self.unsaved_set_value("teams_be_select_num", len(queue))
+    def _update_team_queue(self, change: Callable[[list[int]], list[int]]) -> None:
+        """在状态文件事务内基于磁盘上的最新队列计算新队列，其他进程的轮转不会被覆盖"""
+
+        def mutate(state: RuntimeState) -> None:
+            state.teams_active_queue = self._normalize_team_queue(
+                change(self._normalize_team_queue(state.teams_active_queue))
+            )
+
+        self.state.update(mutate)
 
     def normalize_and_sync_team_state(self, persist: bool = True) -> None:
-        """归一化队伍队列并同步到旧字段，persist=True 时写入磁盘"""
-        queue = self.get_value("teams_active_queue")
-        if queue is None:
-            queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
-        else:
-            queue = self._normalize_team_queue(queue)
-        self._sync_legacy_team_state(queue)
+        """把归一化后的队列写回状态文件。读取时队列总是已归一化，persist=False 时无需任何操作"""
         if persist:
-            self.save()
+            self._update_team_queue(lambda queue: queue)
 
     def reindex_team_queue(self, old_to_new: dict[int, int]) -> None:
-        """根据 old_to_new 映射重新索引队列（队伍编号压缩后调用）"""
-        queue = []
-        for team_num in self.get_value("teams_active_queue", []) or []:
-            new_team_num = old_to_new.get(team_num)
-            if isinstance(new_team_num, int):
-                queue.append(new_team_num)
-        self._sync_legacy_team_state(self._normalize_team_queue(queue))
-        self.save()
+        """队伍编号压缩后，按 old_to_new 同步改写队列与各队镜牢统计；不在映射里的队伍一并丢弃"""
+
+        def mutate(state: RuntimeState) -> None:
+            queue = [old_to_new[team_num] for team_num in state.teams_active_queue if team_num in old_to_new]
+            state.teams_active_queue = self._normalize_team_queue(queue)
+            state.team_stats = {
+                str(old_to_new[int(key)]): stats
+                for key, stats in state.team_stats.items()
+                if key.isdigit() and int(key) in old_to_new
+            }
+
+        self.state.update(mutate)
 
     def rotate_team_queue(self) -> None:
         """将队首队伍轮转到队尾"""
-        queue = self._normalize_team_queue(self.get_value("teams_active_queue", []))
-        if len(queue) > 1:
-            queue = queue[1:] + queue[:1]
-        self._sync_legacy_team_state(queue)
-        self.save()
+        self._update_team_queue(lambda queue: queue[1:] + queue[:1])
 
     def remove_team_from_queue(self, team_num: int) -> None:
         """从队列中移除指定队伍"""
-        queue = [value for value in self.get_value("teams_active_queue", []) or [] if value != team_num]
-        self._sync_legacy_team_state(self._normalize_team_queue(queue))
-        self.save()
+        self._update_team_queue(lambda queue: [value for value in queue if value != team_num])
 
     def set_team_enabled(self, team_num: int, enabled: bool) -> None:
         """启用/禁用指定队伍（将其加入或移出队列）"""
-        queue = self._normalize_team_queue(self.get_value("teams_active_queue", []))
-        if enabled:
-            if team_num not in queue:
-                queue.append(team_num)
-        else:
-            queue = [value for value in queue if value != team_num]
-        self._sync_legacy_team_state(self._normalize_team_queue(queue))
-        self.save()
+
+        def change(queue: list[int]) -> list[int]:
+            if not enabled:
+                return [value for value in queue if value != team_num]
+            return queue if team_num in queue else queue + [team_num]
+
+        self._update_team_queue(change)
 
     def set_value(self, key: str, value: Any, *, config_obj: Optional[BaseModel | dict] = None) -> bool:
-        """设置配置项的值并延迟保存"""
+        """设置配置项的值并延迟保存；运行时状态键立即写入状态文件。返回是否写入成功"""
         with self._lock:
+            if config_obj is None and self._is_state_key(key):
+                return self._set_state_value(key, value)
             if not self.unsaved_set_value(key, value, config_obj=config_obj, stacklevel=3):
                 return False
             # 安排一次延迟保存
             self._schedule_save()
         return True
+
+    @staticmethod
+    def _is_state_key(key: str) -> bool:
+        return key in FACADE_KEYS or key in LEGACY_QUEUE_FIELDS
+
+    def _set_state_value(self, key: str, value: Any) -> bool:
+        """兼容门面：运行时状态键转交状态文件，立即落盘"""
+        if key in LEGACY_QUEUE_FIELDS:
+            log.error(f"{key} 由 teams_active_queue 派生，不能直接写入；请改用 set_team_enabled 等队列方法")
+            return False
+        return self.state.set_value(key, value)
 
     def _schedule_save(self) -> None:
         """在时间窗口内合并多次修改，只触发一次写盘。"""
@@ -629,13 +626,8 @@ class Config(metaclass=SingletonMeta):
             with open(path, "r", encoding="utf-8") as file:
                 loaded_config = self.yaml.load(file)
             if loaded_config:
+                self._migrate_runtime_state(loaded_config)
                 self.config = ConfigModel(**{**self._defaults, **loaded_config})
-                queue_in_loaded_config = loaded_config.get("teams_active_queue")
-                if queue_in_loaded_config is None:
-                    normalized_queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
-                else:
-                    normalized_queue = self._normalize_team_queue(queue_in_loaded_config)
-                self._sync_legacy_team_state(normalized_queue)
         except FileNotFoundError:
             self._schedule_save()
         except Exception as e:
@@ -644,11 +636,13 @@ class Config(metaclass=SingletonMeta):
     def unsaved_set_value(
         self, key: str, value: Any, *, config_obj: Optional[BaseModel | dict] = None, stacklevel: int = 2
     ) -> bool:
-        """仅设置配置项的值 不保存。
+        """仅设置配置项的值 不保存（运行时状态键例外：状态文件没有延迟写，总是立即落盘）。
 
         写入模型字段时按字段类型校验（宽松模式，"150" 会转成 150）；字段不存在或校验失败时
         记录日志、保持原值并返回 False。
         """
+        if config_obj is None and self._is_state_key(key):
+            return self._set_state_value(key, value)
         if self.config is None:
             self.just_load_config()
         if isinstance(value, (list, dict, set)):
@@ -711,7 +705,7 @@ class Config(metaclass=SingletonMeta):
 
     def __getitem__(self, key: str):
         """通过键名访问配置项的值"""
-        if not hasattr(self.config, key):
+        if not (hasattr(self.config, key) or self._is_state_key(key)):
             raise KeyError(f"配置项 '{key}' 不存在")
         return self.get_value(key)
 
@@ -723,7 +717,10 @@ class Config(metaclass=SingletonMeta):
 
     def __getattr__(self, name):
         """允许通过属性访问配置项的值"""
-        if hasattr(self.config, name):
+        # 初始化完成前 self.config 尚不存在，直接拒绝，避免 hasattr(self.config) 递归回到这里
+        if name.startswith("_") or name in ("config", "state"):
+            raise AttributeError(name)
+        if self._is_state_key(name) or hasattr(self.config, name):
             return self.get_value(name)
         raise AttributeError(f"'{type(self).__name__}' 对象没有属性 ‘{name}'")
 
