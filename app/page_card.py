@@ -517,9 +517,7 @@ class PageMirror(PageCard):
             center=False,
         )
 
-        self.mirror_keyboard_navigation.check_box.toggled.connect(
-            self._on_keyboard_navigation_toggled
-        )
+        self.mirror_keyboard_navigation.check_box.toggled.connect(self._on_keyboard_navigation_toggled)
         self._on_keyboard_navigation_toggled(cfg.mirror_keyboard_navigation)
 
     def _on_keyboard_navigation_toggled(self, checked: bool):
