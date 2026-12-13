@@ -434,7 +434,7 @@ class PageMirror(PageCard):
             center=False,
             tips=QT_TRANSLATE_NOOP(
                 "BaseCheckBox",
-                "仅本次运行期间有效，重启AALC后失效\n右键可设置为永久生效\n注: 自动困牢会关闭本功能",
+                "仅本次运行期间有效，重启AALC后失效\n右键可设置为永久生效",
             ),
             temporary=True,
         )

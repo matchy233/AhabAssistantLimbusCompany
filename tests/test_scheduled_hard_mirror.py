@@ -88,20 +88,19 @@ def test_scheduled_run_using_up_chances_keeps_this_session_tick_from_main_window
     assert RunConfig.capture(cfg).hard_mirror == 1
 
 
-@pytest.mark.parametrize(
-    ("schedule_id", "ticks_this_session"),
-    [(None, True), ("autodaily", False)],
-    ids=["manual", "schedule"],
-)
-def test_new_hard_period_ticks_this_session_only_for_manual_runs(
-    config_sandbox: Path, make_config, schedule_id, ticks_this_session
-):
+def test_manual_run_after_schedule_used_up_auto_hard_chances_plays_normal(config_sandbox: Path, make_config):
     cfg = _scheduled_mirror_config(make_config, chance=0, last_auto_change=time.time() - 2 * WEEK)
-    run = RunConfig.for_schedule(cfg, schedule_id) if schedule_id else RunConfig.capture(cfg)
 
-    switch = HardMirrorSwitch(run, cfg)
-    switch.prepare_start()
+    manual = HardMirrorSwitch(RunConfig.capture(cfg), cfg)
+    manual.prepare_start()
+    assert _play(manual, 1) == [True]  # 新周期 3 次，手动打 1 次后停下
 
-    assert _play(switch, 1) == [True]
-    assert cfg.hard_mirror_chance == 2
-    assert (RunConfig.capture(cfg).hard_mirror == 1) is ticks_this_session
+    scheduled = HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg)
+    scheduled.prepare_start()
+    assert _play(scheduled, 3) == [True, True, False]
+    assert cfg.hard_mirror_chance == 0
+
+    next_manual = HardMirrorSwitch(RunConfig.capture(cfg), cfg)
+    next_manual.prepare_start()
+    assert _play(next_manual, 1) == [False]
+    assert RunConfig.capture(cfg).hard_mirror == 0
