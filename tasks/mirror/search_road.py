@@ -406,6 +406,7 @@ def search_road_from_road_map(hard_mode=False):
 # battle 是常规遭遇战，boss_battle 是 Boss 战，event 是事件，focused_encounter 是集中遭遇战（链式战）
 # risky_encounter 是精锐遭遇战（链式战），shop 是商店，abnormality_focused_encounter 是异想体集中遭遇战
 
+
 @lru_cache(maxsize=1)
 def _get_ort_session():
     """缓存 ONNX 推理会话，模型全进程只加载一次。"""
@@ -506,11 +507,7 @@ def identify_road(bus_position, nodes_column, bus_row):
         start=1,
     ):
         for source in source_nodes:
-            source_position = (
-                bus_row
-                if column_number == 1
-                else _position_from_y(source[1][1], bus_position, bus_row)
-            )
+            source_position = bus_row if column_number == 1 else _position_from_y(source[1][1], bus_position, bus_row)
 
             for target in target_nodes:
                 x_gap = target[1][0] - source[1][0]
