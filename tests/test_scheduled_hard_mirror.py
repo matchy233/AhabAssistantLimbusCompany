@@ -1,6 +1,8 @@
 import time
 from pathlib import Path
 
+import pytest
+
 from module.config.run_config import RunConfig
 from tasks.base.hard_mirror import HardMirrorSwitch
 
@@ -28,14 +30,15 @@ def _scheduled_mirror_config(make_config, *, chance: int, last_auto_change: floa
     return cfg
 
 
-def test_scheduled_run_plays_remaining_hard_chances_then_normal(config_sandbox: Path, make_config):
-    cfg = _scheduled_mirror_config(make_config, chance=2, last_auto_change=time.time())
+@pytest.mark.parametrize("chance", [1, 2])
+def test_scheduled_run_plays_remaining_hard_chances_then_normal(config_sandbox: Path, make_config, chance):
+    cfg = _scheduled_mirror_config(make_config, chance=chance, last_auto_change=time.time())
     saved = (config_sandbox / "config.yaml").read_bytes()
 
-    played = _play(HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg), 3)
+    played = _play(HardMirrorSwitch(RunConfig.for_schedule(cfg, "autodaily"), cfg), chance + 1)
     cfg.flush()
 
-    assert played == [True, True, False]
+    assert played == [True] * chance + [False]
     assert cfg.hard_mirror_chance == 0
     assert (config_sandbox / "config.yaml").read_bytes() == saved
 
