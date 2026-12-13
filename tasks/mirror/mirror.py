@@ -48,18 +48,21 @@ def to_log_with_time(msg, elapsed_time):
 
 class Mirror:
     def __init__(self, team_setting: TeamSetting, team_num: int, run: RunConfig | None = None, *, hard_mode: bool):
-        """hard_mode 由调用方按本轮运行决定；结算相关的开关读本轮快照 run，运行中改设置不影响这一局。
+        """hard_mode 由调用方按本轮运行决定；队伍设置、局内决策和结算相关的开关都读开始时的快照
+        （team_setting 的深拷贝与本轮 run），运行中改设置不影响这一局。
 
         run 为 None 时按当前设置取快照。
         """
         if run is None:
             run = RunConfig.capture(cfg)
         team_setting = team_setting.model_copy(deep=True)  # 避免修改原始配置
+        self.team_setting = team_setting
+        self._run = run
         self.logger = log
         self.team_order = team_num
         self.sinner_team = team_setting.sinner_order  # 选择的罪人序列
         self.team_number = team_setting.team_number  # 选择的编队名
-        self.shop = Shop(team_setting)
+        self.shop = Shop(team_setting, not_skip_whitegossypium=run.not_skip_whitegossypium)
         self.system = all_systems[team_setting.team_system]  # 选择的体系
         self.avoid_skill_3 = team_setting.avoid_skill_3  # 是否避免使用3技能
         self.prioritize_skill_3 = team_setting.prioritize_skill_3  # 是否优先使用3技能
@@ -111,7 +114,7 @@ class Mirror:
         self.floor_detect_failed = False  # 本层楼层识别已失败，进入新的层前不再重试，避免持续失败带来的卡死
         self.LOOP_COUNT = 250
 
-        self.mirror_map = MirrorMap(hard_mode=self.hard_mode)
+        self.mirror_map = MirrorMap(hard_mode=self.hard_mode, keyboard_navigation=run.mirror_keyboard_navigation)
 
         self.pass_coins = None
 
@@ -264,7 +267,7 @@ class Mirror:
 
             retry()
 
-            if cfg.floor_3_exit and self.floor >= 4:
+            if self._run.floor_3_exit and self.floor >= 4:
                 if auto.click_element("mirror/road_in_mir/towindow&forfeit_confirm_assets.png"):
                     break
                 if auto.click_element("mirror/road_in_mir/forfeit_assets.png"):
@@ -321,7 +324,14 @@ class Mirror:
                     if self.floor > 0:
                         self._enter_hard_mode_if_needed()
                         switch_theme_pack_difficulty(self.hard_mode)
-                select_theme_pack(self.hard_mode, self.floor, self.team_order, self.use_custom_theme_pack_weight)
+                select_theme_pack(
+                    self.hard_mode,
+                    self.floor,
+                    self.team_order,
+                    self.use_custom_theme_pack_weight,
+                    select_event_pack=self._run.select_event_pack,
+                    skip_event_pack=self._run.skip_event_pack,
+                )
                 if self.re_formation_each_floor:
                     self.first_battle = True
                 if new_floor:
@@ -368,7 +378,7 @@ class Mirror:
                     self.floor_detect_failed = self.floor == 0
                     self.mirror_map.refresh_floor(self.floor)
 
-                if cfg.floor_3_exit and self.floor >= 4:
+                if self._run.floor_3_exit and self.floor >= 4:
                     continue
 
                 while auto.take_screenshot() is None:
@@ -408,7 +418,7 @@ class Mirror:
                     continue
                 # 如果未开启战斗直至全灭，则检测罪人幸存人数是否少于10人
                 if (
-                    not cfg.fight_to_last_man
+                    not self._run.fight_to_last_man
                     and not self.defense_for_solo
                     and not (
                         auto.find_element("teams/12_sinner_live_assets.png", threshold=0.75)
@@ -582,7 +592,7 @@ class Mirror:
             if (
                 not auto.find_element("mirror/claim_reward/complete_mirror_100%_assets.png")
                 and failed is None
-                and cfg.floor_3_exit is False
+                and self._run.floor_3_exit is False
             ):
                 failed = True
             if auto.find_element("mirror/claim_reward/complete_mirror_100%_assets.png") or auto.find_element(
@@ -1102,9 +1112,8 @@ class Mirror:
                 log.error("无法寻得队伍")
                 raise unableToFindTeamError("无法寻得队伍，请检查队伍名称是否为默认名称")
         # 加载编队码（如果启用）
-        team_setting = cfg.config.teams.get(str(self.team_order))
-        if team_setting and team_setting.use_team_code and team_setting.team_code:
-            if not load_team_code_in_game(team_setting.team_code):
+        if self.team_setting.use_team_code and self.team_setting.team_code:
+            if not load_team_code_in_game(self.team_setting.team_code):
                 log.warning("编队码加载失败，继续使用当前队伍配置")
         loop_count = 30
         auto.model = "clam"
@@ -1141,8 +1150,8 @@ class Mirror:
 
     @begin_and_finish_time_log(task_name="镜牢寻路")
     def search_road(self):
-        if cfg.mirror_keyboard_simple_pathfinding:
-            if search_road_simple_keyboard():
+        if self._run.mirror_keyboard_simple_pathfinding:
+            if search_road_simple_keyboard(keyboard_navigation=self._run.mirror_keyboard_navigation):
                 return True
             log.debug("简单键盘寻路失败，回退到常规寻路")
 
@@ -1169,7 +1178,7 @@ class Mirror:
                 if retry() is False:
                     return False
             for _ in range(3):
-                if cfg.background_click:
+                if self._run.background_click:
                     continue
                 while auto.take_screenshot() is None:
                     continue
@@ -1422,7 +1431,7 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
+                        if not self._run.not_skip_whitegossypium:
                             ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
                             if isinstance(ocr_result, list):
                                 if len(ocr_result) >= 2:
@@ -1450,7 +1459,7 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
+                        if not self._run.not_skip_whitegossypium:
                             ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
                             if isinstance(ocr_result, list):
                                 if len(ocr_result) >= 2:
@@ -1487,7 +1496,7 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
+                        if not self._run.not_skip_whitegossypium:
                             ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
                             if ocr_result:
                                 continue

@@ -18,8 +18,9 @@ ROAD_ROW_GAP = 437
 
 
 class MirrorMap:
-    def __init__(self, floor=1, hard_mode=False):
+    def __init__(self, floor=1, hard_mode=False, keyboard_navigation=False):
         self.floor = floor
+        self.keyboard_navigation = keyboard_navigation
         self.floor_map = []
         self.map = {}
         self.hard_mode = hard_mode
@@ -55,7 +56,7 @@ class MirrorMap:
             return False
 
     def enter_next_node(self, next_step):
-        if cfg.mirror_keyboard_navigation:
+        if self.keyboard_navigation:
             log.debug(f"通过键盘按键寻路: {next_step}")
             if next_step == "U":
                 auto.key_press("up")
@@ -143,12 +144,12 @@ def _keyboard_enter_succeeded() -> bool:
 
 
 # 简单键盘寻路：始终按↑选择第一个节点，完全避免鼠标拖动
-def search_road_simple_keyboard():
+def search_road_simple_keyboard(*, keyboard_navigation: bool):
     """最简单寻路策略：不进行路线规划/相机对齐/节点识别，仅按↑键选择第一个节点。
 
     适用于 Steam 环境下鼠标拖动地图导致卡死的场景，依赖 mirror_keyboard_navigation。
     """
-    if not cfg.mirror_keyboard_navigation:
+    if not keyboard_navigation:
         log.warning("简单键盘寻路需要启用键盘寻路模式")
         return False
 
