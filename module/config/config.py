@@ -439,6 +439,9 @@ class Config(metaclass=SingletonMeta):
             for key, value in merged.items():
                 if value != snapshot.get(key) and current.get(key) == snapshot.get(key):
                     setattr(self.config, key, getattr(merged_model, key))
+                    # 另一进程永久开启后，本进程“仅本次”的覆盖不能再把它遮成 1
+                    if key in TEMPORARY_FLAG_KEYS and value == FLAG_PERMANENT:
+                        self.clear_session_overrides(key)
 
     def _dump_yaml(self, data: Any) -> str:
         buffer = io.StringIO()

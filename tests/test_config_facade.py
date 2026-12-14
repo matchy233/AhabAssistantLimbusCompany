@@ -111,6 +111,18 @@ def test_this_session_only_flag_is_forgotten_on_restart(config_sandbox: Path, ma
     assert not make_config().no_weekly_bonuses
 
 
+def test_flag_made_permanent_by_another_process_replaces_this_session_only_tick(config_sandbox: Path, make_config):
+    main_desktop = make_config()
+    twin = make_config()
+    main_desktop.set_temporary_flag("hard_mirror", True, permanent=False)
+    twin.set_temporary_flag("hard_mirror", True, permanent=True)
+    twin.flush()
+
+    main_desktop.reload_from_disk()
+
+    assert main_desktop.hard_mirror == 2
+
+
 def test_session_value_left_on_disk_by_older_versions_is_cleared(config_sandbox: Path, make_config):
     # 旧版本把“仅本次”的 1（True）写进了 config.yaml，下次启动时应视为关闭
     make_config().flush()
