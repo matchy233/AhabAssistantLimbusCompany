@@ -70,11 +70,10 @@ class Config(metaclass=SingletonMeta):
 
         # 加载版本信息
         self.version = self._load_version(version_path)
-        # 用户配置文件路径
-        self.config_path = Path(config_path)
-        # example.yaml：既是带注释的模板，也是默认值的唯一来源
-        self.example_path = Path(example_path)
-        self.backup_path = Path(backup_path)
+        # 延迟写盘或退出时，工作目录可能已改变。
+        self.config_path = Path(config_path).absolute()
+        self.example_path = Path(example_path).absolute()
+        self.backup_path = Path(backup_path).absolute()
 
         # 默认值全部来自 example.yaml（单一来源）；ConfigModel 只负责类型与校验，不再硬编码默认值
         self._defaults: dict = self._load_default_config()
