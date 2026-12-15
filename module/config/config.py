@@ -527,7 +527,8 @@ class Config(metaclass=SingletonMeta):
     def set_value(self, key: str, value: Any, *, config_obj: Optional[BaseModel | dict] = None) -> bool:
         """设置配置项的值并延迟保存"""
         with self._condition:
-            self.unsaved_set_value(key, value, config_obj=config_obj, stacklevel=3)
+            if not self.unsaved_set_value(key, value, config_obj=config_obj, stacklevel=3):
+                return False
             self.save()
         return True
 
@@ -578,34 +579,35 @@ class Config(metaclass=SingletonMeta):
 
     def unsaved_set_value(
         self, key: str, value: Any, *, config_obj: Optional[BaseModel | dict] = None, stacklevel: int = 2
-    ) -> None:
-        """仅设置配置项的值 不保存"""
+    ) -> bool:
+        """仅设置配置项的值 不保存。
+
+        写入模型字段时按字段类型校验（宽松模式，"150" 会转成 150）；字段不存在或校验失败时
+        记录日志、保持原值并返回 False。
+        """
         if self.config is None:
             self.just_load_config()
         if isinstance(value, (list, dict, set)):
             value = copy.deepcopy(value)
-        if isinstance(config_obj, BaseModel):
-            setattr(config_obj, key, value)
-        elif isinstance(config_obj, dict):
+        if isinstance(config_obj, dict):
             config_obj[key] = value
         else:
-            setattr(self.config, key, value)
+            target = config_obj if isinstance(config_obj, BaseModel) else self.config
+            if key not in type(target).model_fields:
+                log.error(f"拒绝写入设置 {key}: {type(target).__name__} 没有这个字段", stacklevel=stacklevel)
+                return False
+            try:
+                setattr(target, key, value)
+            except ValidationError as e:
+                # 错误详情不带输入值，避免把 cdk 等敏感值写进日志
+                reasons = [err["msg"] for err in e.errors(include_url=False, include_input=False)]
+                log.error(f"拒绝写入设置 {type(target).__name__}::{key}: {reasons}", stacklevel=stacklevel)
+                return False
 
-        # 防止 cdk 泄露
-        if key == "mirrorchyan_cdk":
-            value = "已加密"
-        if config_obj:
-            if isinstance(config_obj, dict):
-                value_obj: BaseModel | None | Any = config_obj.get(key, None)
-                if isinstance(value_obj, BaseModel):
-                    cls = value_obj.__class__.__name__
-                else:
-                    cls = "None"
-                log.debug(f"{cls}::{key} change to: {value}", stacklevel=stacklevel)
-            else:
-                log.debug(f"{config_obj.__class__.__name__}::{key} change to: {value}", stacklevel=stacklevel)
-        else:
-            log.debug(f"{key} change to: {value}", stacklevel=stacklevel)  # 增加设置修改的信息
+        shown = "已加密" if key == "mirrorchyan_cdk" else value  # 防止 cdk 泄露
+        owner = f"{type(config_obj).__name__}::" if config_obj is not None else ""
+        log.debug(f"{owner}{key} change to: {shown}", stacklevel=stacklevel)
+        return True
 
     def backup_config(self) -> None:
         """备份当前配置到备份目录"""
