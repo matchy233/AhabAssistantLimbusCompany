@@ -136,6 +136,15 @@ def start_session(config) -> None:
     reset_session_flags(config.task_queue)
 
 
+def dump_for_disk(config) -> dict:
+    # 仅本次的值（1）只留在内存里：别的进程读 config.yaml 时不会把它当成用户设置
+    data = config.model_dump()
+    tasks = [task.model_copy() for task in config.task_queue]
+    reset_session_flags(tasks)
+    data["task_queue"] = [task.model_dump() for task in tasks]
+    return data
+
+
 def reset_session_flags(tasks: list[TaskBase]) -> None:
     for task in tasks:
         if isinstance(task, MirrorTask):

@@ -43,3 +43,31 @@ def test_while_running_other_tasks_can_be_viewed_but_not_changed(farming) -> Non
     click(row_of(view, "reward").gear)
     click(center.get_reward.claim_mail_rewards.check_box)
     assert reward.mail == (not mail_before)
+
+
+def test_session_only_hard_mirror_stays_out_of_config_yaml(farming) -> None:
+    from ruamel.yaml import YAML
+
+    from module.config import cfg
+
+    center = farming.interface_center
+    view = farming.interface_left.task_panel.queue_view
+    mirror = next(t for t in cfg.config.task_queue if t.type == "mirror")
+    click(row_of(view, "mirror").gear)
+    center.mirror.pivot.items["advanced"].click()
+    QApplication.processEvents()
+
+    def on_disk() -> int:
+        cfg.save(instant=True)
+        saved = YAML().load(cfg.config_path.read_text(encoding="utf-8"))
+        return next(t for t in saved["task_queue"] if t["id"] == mirror.id)["hard_mirror"]
+
+    click(center.mirror.hard_mirror.check_box)
+    assert mirror.hard_mirror == 1
+    assert on_disk() == 0
+
+    click(center.mirror.hard_mirror.check_box)
+    QTest.mouseClick(center.mirror.hard_mirror.check_box, Qt.MouseButton.RightButton)
+    QApplication.processEvents()
+    assert mirror.hard_mirror == 2
+    assert on_disk() == 2
