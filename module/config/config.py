@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -250,26 +251,20 @@ class Config(metaclass=SingletonMeta):
         path = path or self.config_path
         try:
             if not path.exists():
-                if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-                    if backup_files:
-                        backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
-                        log.info("配置文件不存在，存在备份配置，尝试从备份文件恢复配置")
-                        self._load_config(backup_files[0])
-                        return
-                self._save_config()
+                backup_files = self._backup_files()
+                if backup_files:
+                    log.info("配置文件不存在，存在备份配置，尝试从备份文件恢复配置")
+                    self._load_config(backup_files[0])
+                else:
+                    self._save_config()
                 return
             # Windows 上必须先关闭读取句柄，才能原子替换原文件。
             with open(path, "r", encoding="utf-8") as file:
                 loaded_config: dict = self.yaml.load(file)
             if loaded_config is None:
                 log.error("读取到的设置文件为空, 请确认是否因为罕见情况丢失了数据")
-                if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-                else:
-                    backup_files = []
+                backup_files = self._backup_files()
                 if backup_files:
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                     with open(backup_files[0], "r", encoding="utf-8") as backup_file:
                         loaded_config = self.yaml.load(backup_file) or {}
                     if loaded_config:
@@ -299,23 +294,20 @@ class Config(metaclass=SingletonMeta):
             self.backup_config()
             self._save_config()
         except FileNotFoundError:
-            if self.backup_path.exists():
-                backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-                if backup_files:
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
-                    log.info("配置文件不存在，尝试从备份文件恢复配置")
-                    self._load_config(backup_files[0])
-                    return
-            self._save_config()
+            backup_files = self._backup_files()
+            if backup_files:
+                log.info("配置文件不存在，尝试从备份文件恢复配置")
+                self._load_config(backup_files[0])
+            else:
+                self._save_config()
         except (ValidationError, ValueError, TypeError) as e:
             if path == self.config_path:
                 log.error("配置文件数据非法，尝试使用备份文件恢复配置")
                 if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+                    backup_files = self._backup_files()
                     if not backup_files:
                         log.error("备份目录下没有可用的备份文件，无法恢复配置")
                         raise
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                     for i, backup_file in enumerate(backup_files):
                         try:
                             self._load_config(backup_file)
@@ -339,11 +331,10 @@ class Config(metaclass=SingletonMeta):
             if path == self.config_path:
                 log.error("配置文件解析错误，尝试使用备份文件恢复配置")
                 if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+                    backup_files = self._backup_files()
                     if not backup_files:
                         log.error("备份目录下没有可用的备份文件，无法恢复配置")
                         raise
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                     for i, backup_file in enumerate(backup_files):
                         try:
                             self._load_config(backup_file)
@@ -391,6 +382,13 @@ class Config(metaclass=SingletonMeta):
         buffer = io.StringIO()
         self.yaml.dump(data, buffer)
         return buffer.getvalue()
+
+    def _backup_files(self) -> list[Path]:
+        """备份目录下的 .yaml 文件，从新到旧排列"""
+        if not self.backup_path.exists():
+            return []
+        files = (f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml")
+        return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
     def get_value(self, key: str, default: Any = None, *, config_obj: Optional[BaseModel] = None) -> Any:
         """获取配置项的值, 如果是可变对象，则返回其指针"""
@@ -610,32 +608,19 @@ class Config(metaclass=SingletonMeta):
 
     def backup_config(self) -> None:
         """备份当前配置到备份目录"""
-        if not self.backup_path.exists():
-            self.backup_path.mkdir(parents=True, exist_ok=True)
-        now_time = time.localtime(time.time())
-        files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-        if files:
-            files.sort(key=lambda f: f.stat().st_birthtime)
-            # 确保上次保存的文件日期不同于今天，避免重复备份
-            latest_time = time.localtime(files[-1].stat().st_birthtime)
-            if latest_time.tm_mday != now_time.tm_mday:
-                backup_file = self.backup_path / f"config_{time.strftime('%Y%m%d_%H%M%S', now_time)}.yaml"
-                with open(backup_file, "w", encoding="utf-8") as f:
-                    self.yaml.dump(self.config.model_dump(), f)
-            # 删除旧备份文件，保留最近的10个
-            files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-            files.sort(key=lambda f: f.stat().st_birthtime)
-            while len(files) > 10:
-                try:
-                    files[0].unlink()
-                    files.pop(0)
-                except Exception as e:
-                    log.error(f"删除旧备份文件 {files[0]} 失败: {e}")
-                    break
-        else:
-            backup_file = self.backup_path / f"config_{time.strftime('%Y%m%d_%H%M%S', now_time)}.yaml"
-            with open(backup_file, "w", encoding="utf-8") as f:
-                self.yaml.dump(self.config.model_dump(), f)
+        self.backup_path.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        files = self._backup_files()
+        if files and datetime.fromtimestamp(files[0].stat().st_mtime).date() == now.date():
+            return
+        backup_file = self.backup_path / f"config_{now:%Y%m%d_%H%M%S}.yaml"
+        atomic_write_text(backup_file, self._dump_yaml(self.config.model_dump()))
+        # 删除旧备份文件，保留最近的10个
+        for stale in self._backup_files()[10:]:
+            try:
+                stale.unlink()
+            except Exception as e:
+                log.error(f"删除旧备份文件 {stale} 失败: {e}")
 
     def unsaved_del_key(self, key: str, *, config_obj: Optional[BaseModel | dict] = None) -> None:
         """仅删除配置项 不保存"""
