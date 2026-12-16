@@ -128,3 +128,28 @@ def test_daily_backup_distinguishes_months_and_keeps_ten_files(make_config):
     assert set(folder.iterdir()) == kept
     cfg.backup_config()
     assert set(folder.iterdir()) == kept
+
+
+def test_new_blank_team_survives_restart(make_config):
+    cfg = make_config()
+    new_team = len(cfg.config.teams) + 1
+
+    assert cfg.add_team(new_team) is True
+    cfg.set_team_enabled(new_team, True)
+    cfg.flush()
+
+    restarted = make_config()
+    assert str(new_team) in restarted.config.teams
+    assert new_team in restarted.team_queue()
+    assert restarted.add_team(new_team) is False
+
+
+def test_saved_team_setting_survives_restart(make_config):
+    cfg = make_config()
+    team = cfg.config.teams["1"].model_copy(deep=True)
+    team.fixed_team_use = not team.fixed_team_use
+
+    cfg.set_value("1", team, config_obj=cfg.config.teams)
+    cfg.flush()
+
+    assert make_config().config.teams["1"].fixed_team_use == team.fixed_team_use
