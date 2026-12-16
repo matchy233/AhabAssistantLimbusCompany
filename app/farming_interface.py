@@ -577,12 +577,6 @@ class FarmingInterfaceLeft(QWidget):
                     cfg.set_value("hard_mirror", True)
                     log.debug(f"困难镜牢模式启用中，剩余次数：{cfg.hard_mirror_chance}")
 
-            # 检查队伍配置状况
-            teams_be_select = sum(1 for team in cfg.teams_be_select if team)
-            if teams_be_select != cfg.teams_be_select_num:
-                cfg.normalize_and_sync_team_state()
-                cfg.flush()
-
             if cfg.teams_be_select_num == 0:
                 message = self.tr("没有启用任何队伍，请选择一个队伍进行镜牢任务")
                 mediator.warning.emit(message)

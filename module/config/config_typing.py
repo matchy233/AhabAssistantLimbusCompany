@@ -194,18 +194,6 @@ class TeamSetting(BaseModel):
     team_code: str = ""
     """编队码字符串"""
 
-    total_mirror_time_hard: list[float] = [0.0, 0.0, 0.0]
-    """困难镜牢总用时"""
-
-    mirror_hard_count: int = 0
-    """困难镜牢次数"""
-
-    total_mirror_time_normal: list[float] = [0.0, 0.0, 0.0]
-    """普通镜牢总用时"""
-
-    mirror_normal_count: int = 0
-    """普通镜牢次数"""
-
 
 class ConfigModel(BaseModel):
     """配置模型"""
@@ -245,9 +233,6 @@ class ConfigModel(BaseModel):
     resume_hotkey: str
     """继续快捷键"""
 
-    announcement: float
-    """公告板时间戳"""
-
     memory_protection: bool
     """内存占用保护"""
 
@@ -259,12 +244,6 @@ class ConfigModel(BaseModel):
 
     auto_hard_mirror: bool
     """周四自动切换困难镜牢"""
-
-    last_auto_change: float
-    """上次自动切换困难镜牢的时间戳"""
-
-    hard_mirror_chance: int
-    """困难镜牢剩余次数"""
 
     zoom_scale: int
     """缩放比例"""
@@ -535,18 +514,6 @@ class ConfigModel(BaseModel):
 
     fight_to_last_man: bool
     """战斗直到全灭"""
-
-    teams_be_select_num: int
-    """被选中的队伍数量"""
-
-    teams_be_select: List[bool]
-    """被选中的队伍"""
-
-    teams_order: List[int]
-    """队伍的顺序"""
-
-    teams_active_queue: List[int]
-    """镜牢启用队伍的执行队列（单一事实源）"""
 
     mirror_keyboard_navigation: bool
     """使用键盘进行镜牢寻路"""
