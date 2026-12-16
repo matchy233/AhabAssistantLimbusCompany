@@ -26,6 +26,7 @@ from .file_io import atomic_write_text
 from .runtime_state import FACADE_KEYS, LEGACY_QUEUE_FIELDS, RuntimeState, RuntimeStateStore, pop_legacy_runtime_state
 
 RUNTIME_STATE_FILE = "runtime_state.yaml"
+HARD_MIRROR_CHANCES_PER_PERIOD = 3
 
 
 class Config(metaclass=SingletonMeta):
@@ -462,6 +463,27 @@ class Config(metaclass=SingletonMeta):
                 return False
             self.save()
         return True
+
+    def start_hard_mirror_period(self, now: float) -> None:
+        def mutate(state: RuntimeState) -> None:
+            state.last_auto_change = now
+            state.hard_mirror_chance = HARD_MIRROR_CHANCES_PER_PERIOD
+
+        self.state.update(mutate)
+        self.set_value("hard_mirror", True)
+
+    def use_hard_mirror_chance(self) -> None:
+        used_last = False
+
+        def mutate(state: RuntimeState) -> None:
+            nonlocal used_last
+            if state.hard_mirror_chance > 0:
+                state.hard_mirror_chance -= 1
+                used_last = state.hard_mirror_chance == 0
+
+        self.state.update(mutate)
+        if used_last:
+            self.set_value("hard_mirror", False)
 
     @staticmethod
     def _is_state_key(key: str) -> bool:

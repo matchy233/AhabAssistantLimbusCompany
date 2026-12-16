@@ -46,6 +46,7 @@ from module.after_completion_types import (
 )
 from module.automation import auto
 from module.config import TeamSetting, cfg
+from module.config.runtime_state import DEFAULT_TIMESTAMP
 from module.game_and_screen import screen
 from module.hotkey_listener import ExactGlobalHotKeys
 from module.logger import log
@@ -563,17 +564,15 @@ class FarmingInterfaceLeft(QWidget):
             if cfg.auto_hard_mirror:
                 from datetime import datetime
 
-                if cfg.last_auto_change == 1715990400:
+                if cfg.last_auto_change == DEFAULT_TIMESTAMP:
                     cfg.set_value("last_auto_change", datetime.now().timestamp())
                     cfg.flush()
                 if check_hard_mirror_time():
-                    log.info("识别到新的困牢周期，自动切换困难镜牢，设置困牢次数为3")
-                    cfg.set_value("last_auto_change", datetime.now().timestamp())
-                    cfg.set_value("hard_mirror", True)
-                    cfg.set_value("hard_mirror_chance", 3)
+                    log.info("识别到新的困牢周期，自动切换困难镜牢")
+                    cfg.start_hard_mirror_period(datetime.now().timestamp())
                     cfg.flush()
                 # 自动切换到困难模式时，同步保留困难模式开关状态
-                if cfg.hard_mirror_chance > 0:
+                elif cfg.hard_mirror_chance > 0:
                     cfg.set_value("hard_mirror", True)
                     log.debug(f"困难镜牢模式启用中，剩余次数：{cfg.hard_mirror_chance}")
 

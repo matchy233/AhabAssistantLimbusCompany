@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from time import time
 
 import pytest
 
@@ -71,3 +72,47 @@ def test_migrating_exhausted_chances_creates_state_file(tmp_path: Path):
     restarted = RuntimeStateStore(path)
     restarted.adopt_legacy({"hard_mirror_chance": 3})
     assert restarted.get_value("hard_mirror_chance") == 0
+
+
+def test_new_period_restores_all_hard_mirror_chances_after_restart(make_config):
+    cfg = make_config()
+    cfg.set_value("auto_hard_mirror", True)
+    cfg.set_value("hard_mirror_chance", 1)
+    now = time()
+
+    cfg.start_hard_mirror_period(now)
+    cfg.flush()
+
+    restarted = make_config()
+    assert restarted.last_auto_change == now
+    assert restarted.hard_mirror_chance == 3
+    assert restarted.hard_mirror is True
+
+
+def test_third_hard_mirror_run_switches_back_to_normal(make_config):
+    cfg = make_config()
+    cfg.set_value("auto_hard_mirror", True)
+    cfg.start_hard_mirror_period(time())
+
+    for remaining in (2, 1):
+        cfg.use_hard_mirror_chance()
+        assert cfg.hard_mirror_chance == remaining
+        assert cfg.hard_mirror is True
+
+    cfg.use_hard_mirror_chance()
+    assert cfg.hard_mirror_chance == 0
+    assert cfg.hard_mirror is False
+
+
+def test_manual_hard_mirror_after_exhausting_chances_stays_enabled(make_config):
+    cfg = make_config()
+    cfg.set_value("auto_hard_mirror", True)
+    cfg.set_value("hard_mirror", True)
+    assert cfg.hard_mirror_chance == 0
+
+    cfg.use_hard_mirror_chance()
+    cfg.flush()
+
+    restarted = make_config()
+    assert restarted.hard_mirror_chance == 0
+    assert restarted.hard_mirror is True
