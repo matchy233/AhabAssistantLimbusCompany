@@ -664,7 +664,7 @@ class Config(metaclass=SingletonMeta):
         raise AttributeError(f"'{type(self).__name__}' 对象没有属性 ‘{name}'")
 
 
-class Theme_pack_list(metaclass=SingletonMeta):
+class ThemePackList(metaclass=SingletonMeta):
     def __init__(self, example_path, theme_pack_list_path, theme_pack_weight_path):
         self.yaml = YAML()
         # 读取默认配置作为同步模板
