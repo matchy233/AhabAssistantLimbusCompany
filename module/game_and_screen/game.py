@@ -14,11 +14,8 @@ if IS_WINDOWS:
 
 class Game(metaclass=SingletonMeta):
     def __init__(self, logger):
-        self.game_path = cfg.game_path
         self.game_url = "steam://rungameid/1973530"
         self.log = logger
-        self.process_name = cfg.game_process_name
-        self.game_path_exists = True
         self.last_check_time = None
         self.check_in_short_time = 0
 
@@ -34,9 +31,9 @@ class Game(metaclass=SingletonMeta):
                 # 获取进程的可执行文件名（如 "notepad.exe"）
                 proc_name = proc.info["name"]
                 # 精确匹配进程名（区分大小写，取决于系统）
-                if self.process_name in proc_name:
+                if cfg.game_process_name in proc_name:
                     if win32gui.FindWindow("UnityWndClass", cfg.game_title_name):
-                        self.log.debug(f"游戏已启动：{self.process_name}，进程ID：{proc.pid}")
+                        self.log.debug(f"游戏已启动：{cfg.game_process_name}，进程ID：{proc.pid}")
                         return True
                     if time() - proc.create_time() < 180:
                         # 正在启动的游戏进程窗口尚未创建，视为存活
@@ -65,18 +62,18 @@ class Game(metaclass=SingletonMeta):
             else:
                 return True
 
-        if not os.path.exists(self.game_path):
-            self.log.error(f"游戏路径不存在：{self.game_path}，使用steam命令启动...")
-            self.game_path_exists = False
+        game_path_exists = os.path.exists(cfg.game_path)
+        if not game_path_exists:
+            self.log.error(f"游戏路径不存在：{cfg.game_path}，使用steam命令启动...")
 
         try:
             # 调用系统打开该 URL（会触发 Steam 启动游戏）
             webbrowser.open(self.game_url)
             self.log.info("使用steam命令启动游戏")
             sleep(5)
-            if not self.check_game_alive() and self.game_path_exists:
-                os.startfile(self.game_path)
-                self.log.info(f"游戏启动：{self.game_path}")
+            if not self.check_game_alive() and game_path_exists:
+                os.startfile(cfg.game_path)
+                self.log.info(f"游戏启动：{cfg.game_path}")
             return True
         except Exception as e:
             self.log.error(f"启动游戏时发生错误：{e}")
