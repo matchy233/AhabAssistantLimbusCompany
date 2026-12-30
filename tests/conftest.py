@@ -15,7 +15,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     from module.config import cfg, init_config
 
-    init_config()
+    init_config(writable=True)
 
     def cleanup() -> None:
         try:

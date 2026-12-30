@@ -104,7 +104,7 @@ if __name__ == "__main__":
         sys.exit(0)
 
     # 2. 确认为主桌面实例后再初始化可写配置并读取 zoom_scale
-    init_config()
+    init_config(writable=True)
     if cfg.zoom_scale != 0:
         os.environ["QT_SCALE_FACTOR"] = str(cfg.zoom_scale / 100)
 

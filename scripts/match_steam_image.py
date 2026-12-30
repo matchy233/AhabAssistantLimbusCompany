@@ -42,7 +42,7 @@ from module.config import cfg, init_config
 from module.game_and_screen import game_process, screen
 from utils.image_utils import ImageUtils
 
-init_config()
+init_config(writable=False)
 game_process.start_game()
 deadline = time.time() + 120
 while not screen.init_handle():

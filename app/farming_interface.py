@@ -1098,7 +1098,7 @@ class FarmingInterfaceRight(_FarmingPanel):
 
 
 if __name__ == "__main__":
-    init_config()
+    init_config(writable=False)
     app = QApplication(sys.argv)
     w = FarmingInterface()
     LanguageManager().retranslate_registered()

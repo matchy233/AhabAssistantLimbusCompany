@@ -288,7 +288,7 @@ def send_toast(
 
 
 if __name__ == "__main__":
-    init_config()
+    init_config(writable=False)
     send_toast(
         "运行结束",
         ["第一行", "第二行", "第三行"],

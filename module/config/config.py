@@ -39,9 +39,10 @@ class Config:
         self.example_path = Path(example_path)
         self.backup_path = Path(backup_path)
 
-    def load(self) -> None:
+    def load(self, writable: bool) -> None:
         if "config" in self.__dict__:
             raise RuntimeError("配置已加载，重复加载会丢掉还没保存的修改")
+        self.writable = writable
         # 之后切换工作目录也要写回同一个文件
         self.config_path = self.config_path.resolve()
         self.example_path = self.example_path.resolve()
@@ -62,9 +63,10 @@ class Config:
             del self.config
             raise
         log.debug(f"配置文件已加载，版本号：{self.version}, 配置版本: {self.get_value('config_version', '未知')}")
-        self._writer_thread.start()
-        # 进程退出前确保落盘
-        atexit.register(self.flush)
+        if writable:
+            self._writer_thread.start()
+            # 进程退出前确保落盘
+            atexit.register(self.flush)
 
     @property
     def useragent(self) -> dict[str, str]:
@@ -191,7 +193,7 @@ class Config:
 
                 teams[team_key] = settings
             loaded_config["teams"] = teams
-        if saved_version < 1779444115:
+        if saved_version < 1779444115 and self.writable:
             current_config_path = self.config_path
             suffixes = [".yaml.bak", ".yaml.backup", ".yaml.old"]
             for suffix in suffixes:
@@ -359,6 +361,8 @@ class Config:
 
     def _save_config(self) -> None:
         """保存到配置文件（立即写盘）"""
+        if not self.writable:
+            return
         # 拷贝快照后在锁外写盘，避免长时间持锁
         with self._lock:
             snapshot = self.config.model_dump()
@@ -512,6 +516,8 @@ class Config:
 
     def _schedule_save(self) -> None:
         """在时间窗口内合并多次修改，只触发一次写盘。"""
+        if not self.writable:
+            return
         with self._lock:
             self._pending_save = True
             # 取消已有的定时器，重新计时
@@ -622,6 +628,8 @@ class Config:
 
     def backup_config(self) -> None:
         """备份当前配置到备份目录"""
+        if not self.writable:
+            return
         if not self.backup_path.exists():
             self.backup_path.mkdir(parents=True, exist_ok=True)
         now_time = localtime(time())
@@ -695,12 +703,15 @@ class ThemePackList:
         self.theme_pack_list_path = theme_pack_list_path
         self.theme_pack_weight_path = Path(theme_pack_weight_path)
 
-    def load(self) -> None:
+    def load(self, writable: bool) -> None:
         if "config" in self.__dict__:
             raise RuntimeError("主题包名单已加载，不能重复加载")
+        self.writable = writable
         # 之后切换工作目录也要写回同一个文件
         self.theme_pack_list_path = str(Path(self.theme_pack_list_path).resolve())
         self.theme_pack_weight_path = self.theme_pack_weight_path.resolve()
+        # 只读进程本应写盘的内容，load_config 优先读这里；None 表示已删除
+        self._unwritten: dict[Path, dict[str, Any] | None] = {}
         # 读取默认配置作为同步模板
         default_config = self._load_default_config(self.example_path)
         # 先同步全局和队伍配置文件，再从全局配置文件加载 self.config
@@ -727,7 +738,9 @@ class ThemePackList:
             return
 
         path = Path(self.build_team_weight_path(team_num))
-        if path.exists():
+        if not self.writable:
+            self._unwritten[path] = None
+        elif path.exists():
             path.unlink()
 
     def set_team_weight_config_from_team(self, target_team_num: int, source_team_num: int) -> None:
@@ -740,11 +753,10 @@ class ThemePackList:
         source_path = Path(self.build_team_weight_path(source_team_num))
         target_path = Path(self.build_team_weight_path(target_team_num))
 
-        if not source_path.exists():
+        source_config = self.load_config(str(source_path))
+        if source_config is None:
             return
 
-        with open(source_path, "r", encoding="utf-8") as file:
-            source_config = self.yaml.load(file) or {}
         self.save_config(path=str(target_path), config_data=source_config)
 
     def create_team_weight_config(self, team_num: int) -> None:
@@ -753,7 +765,7 @@ class ThemePackList:
             return
 
         target_path = Path(self.build_team_weight_path(team_num))
-        if target_path.exists():
+        if self._unwritten.get(target_path, target_path.exists()):
             return
 
         self.save_config(path=str(target_path), config_data=copy.deepcopy(self.config))
@@ -828,13 +840,16 @@ class ThemePackList:
 
     def load_config(self, path: str):
         """纯加载函数：从 path 读取并返回配置内容"""
+        if Path(path) in self._unwritten:
+            return copy.deepcopy(self._unwritten[Path(path)])
         try:
             with open(path, "r", encoding="utf-8") as file:
                 return self.yaml.load(file) or {}
         except FileNotFoundError:
             return None
         except Exception as e:
-            sys.exit(f"配置文件{path}加载错误: {e}")
+            log.error(f"配置文件{path}加载错误: {e}", exc_info=True)
+            raise
 
     @staticmethod
     def _update_config(config: dict, new_config: dict) -> None:
@@ -862,6 +877,9 @@ class ThemePackList:
     def save_config(self, path, config_data):
         """保存配置到指定路径，config_data是要保存的配置内容，path是保存路径"""
         config_data = self.config if config_data is None else config_data
+        if not self.writable:
+            self._unwritten[Path(path)] = copy.deepcopy(config_data)
+            return
 
         # 确保父目录存在,如果不存在则自动创建
         Path(path).parent.mkdir(parents=True, exist_ok=True)

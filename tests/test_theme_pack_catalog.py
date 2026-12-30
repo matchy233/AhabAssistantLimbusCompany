@@ -85,7 +85,7 @@ def test_loading_user_weights_drops_keywords_removed_from_the_example(tmp_path: 
             yaml.dump(user_config, file)
 
     theme_list = ThemePackList(str(CATALOG_PATH), str(user_list_path), str(team_weight_dir))
-    theme_list.load()
+    theme_list.load(writable=True)
 
     assert theme_list.get_value("preferred_thresholds") == 2
     expected = {**_catalog()["theme_pack_list"], "nagel": 1}
