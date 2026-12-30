@@ -80,7 +80,7 @@ from module.after_completion_types import (
     normalize_after_completion_config,
 )
 from module.automation import auto
-from module.config import TeamSetting, cfg
+from module.config import TeamSetting, cfg, init_config
 from module.game_and_screen import screen
 from module.hotkey_listener import ExactGlobalHotKeys
 from module.logger import log
@@ -1098,6 +1098,7 @@ class FarmingInterfaceRight(_FarmingPanel):
 
 
 if __name__ == "__main__":
+    init_config()
     app = QApplication(sys.argv)
     w = FarmingInterface()
     LanguageManager().retranslate_registered()

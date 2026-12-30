@@ -16,12 +16,11 @@ from module.after_completion_types import (
     serialize_power_action,
 )
 from module.logger import log
-from utils.singletonmeta import SingletonMeta
 
 from .config_typing import ConfigModel, TeamSetting
 
 
-class Config(metaclass=SingletonMeta):
+class Config:
     def __init__(self, version_path, example_path, config_path, backup_path: str = "config_backup"):
         self.yaml = YAML()
         # 并发与延迟写控制
@@ -32,25 +31,46 @@ class Config(metaclass=SingletonMeta):
         # 后台写盘线程
         self._writer_event = threading.Event()
         self._writer_thread = threading.Thread(target=self._writer_loop, name="ConfigWriter", daemon=True)
-        self._writer_thread.start()
 
-        # 加载版本信息
-        self.version = self._load_version(version_path)
+        self.version_path = version_path
         # 用户配置文件路径
         self.config_path = Path(config_path)
         # example.yaml：既是带注释的模板，也是默认值的唯一来源
         self.example_path = Path(example_path)
         self.backup_path = Path(backup_path)
 
+    def load(self) -> None:
+        if "config" in self.__dict__:
+            raise RuntimeError("配置已加载，重复加载会丢掉还没保存的修改")
+        # 之后切换工作目录也要写回同一个文件
+        self.config_path = self.config_path.resolve()
+        self.example_path = self.example_path.resolve()
+        self.backup_path = self.backup_path.resolve()
+
+        # 加载版本信息
+        self.version = self._load_version(self.version_path)
+
         # 默认值全部来自 example.yaml（单一来源）；ConfigModel 只负责类型与校验，不再硬编码默认值
         self._defaults: dict = self._load_default_config()
         self.config = ConfigModel(**self._defaults)
 
         # 加载实际配置，此方法会根据实际配置覆盖默认配置
-        self._load_config()
+        try:
+            self._load_config()
+        except BaseException:
+            # 此时 config 里是默认值，不能让业务代码读到
+            del self.config
+            raise
         log.debug(f"配置文件已加载，版本号：{self.version}, 配置版本: {self.get_value('config_version', '未知')}")
+        self._writer_thread.start()
         # 进程退出前确保落盘
         atexit.register(self.flush)
+
+    @property
+    def useragent(self) -> dict[str, str]:
+        # 构建用户代理字符串，用于标识此AALC的版本信息
+        # 用户代理是HTTP请求中的一部分，服务器可以使用它来识别客户端的类型和特性
+        return {"User-Agent": f"AhabLimbusCompany/{self.version}"}
 
     def _old_version_cfg_upgrade(self, saved_version: int, loaded_config: dict) -> None:
         """旧版本配置升级处理
@@ -172,7 +192,7 @@ class Config(metaclass=SingletonMeta):
                 teams[team_key] = settings
             loaded_config["teams"] = teams
         if saved_version < 1779444115:
-            current_config_path = Path("config.yaml")
+            current_config_path = self.config_path
             suffixes = [".yaml.bak", ".yaml.backup", ".yaml.old"]
             for suffix in suffixes:
                 file = current_config_path.with_suffix(suffix)
@@ -356,7 +376,8 @@ class Config(metaclass=SingletonMeta):
         else:
             try:
                 value = getattr(self.config, key, default)
-            except:
+            except TypeError:
+                # 不绑定配置的控件会以 config_name=None 调用（如主题包对话框的 BaseSpinBox(None)），按原行为返回默认值
                 value = default
         return value
 
@@ -659,19 +680,29 @@ class Config(metaclass=SingletonMeta):
 
     def __getattr__(self, name):
         """允许通过属性访问配置项的值"""
+        if "config" not in self.__dict__:
+            raise RuntimeError(f"配置尚未初始化，读取 {name!r} 前需要先调用 init_config()")
         if hasattr(self.config, name):
             return self.get_value(name)
         raise AttributeError(f"'{type(self).__name__}' 对象没有属性 ‘{name}'")
 
 
-class ThemePackList(metaclass=SingletonMeta):
+class ThemePackList:
     def __init__(self, example_path, theme_pack_list_path, theme_pack_weight_path):
         self.yaml = YAML()
-        # 读取默认配置作为同步模板
-        default_config = self._load_default_config(example_path)
+        self.example_path = example_path
         # 获取用户的配置文件路径
         self.theme_pack_list_path = theme_pack_list_path
         self.theme_pack_weight_path = Path(theme_pack_weight_path)
+
+    def load(self) -> None:
+        if "config" in self.__dict__:
+            raise RuntimeError("主题包名单已加载，不能重复加载")
+        # 之后切换工作目录也要写回同一个文件
+        self.theme_pack_list_path = str(Path(self.theme_pack_list_path).resolve())
+        self.theme_pack_weight_path = self.theme_pack_weight_path.resolve()
+        # 读取默认配置作为同步模板
+        default_config = self._load_default_config(self.example_path)
         # 先同步全局和队伍配置文件，再从全局配置文件加载 self.config
         self._sync_team_weight_configs(default_config)
         loaded_config = self.load_config(self.theme_pack_list_path)
@@ -864,6 +895,8 @@ class ThemePackList(metaclass=SingletonMeta):
 
     def __getattr__(self, attr: str):
         """允许通过属性访问配置项的值"""
+        if "config" not in self.__dict__:
+            raise RuntimeError(f"主题包名单尚未初始化，读取 {attr!r} 前需要先调用 init_config()")
         if attr in self.config:
             value = self.config[attr]
             if isinstance(value, (list, dict, set)):

@@ -67,26 +67,30 @@ def _match(text: str, keywords: List[str]) -> Optional[str]:
     return None
 
 
-def test_user_config_merge_drops_keywords_removed_from_the_example() -> None:
+def test_loading_user_weights_drops_keywords_removed_from_the_example(tmp_path: Path) -> None:
     # 关键词改名后，用户配置里的旧关键词必须丢弃：残留的短关键词仍会参与
     # OCR 子串匹配，并抢走困难侧同名系列卡包（如 und 抢 Unbound Wrath）
     from module.config.config import ThemePackList
 
-    merged = {
-        "preferred_thresholds": 0,
-        "theme_pack_list": {"nagel": 0, "devoured": 0},
-        "theme_pack_list_hard": {"excessive": -5},
-    }
-    user_config = {
-        "preferred_thresholds": 2,
-        "theme_pack_list": {"nagel": 1, "und": 0, "glutton": 0},
-        "theme_pack_list_hard": {"excessive": -5},
-    }
-    ThemePackList._update_config(merged, user_config)
+    yaml = YAML()
+    user_config = yaml.load(CATALOG_PATH.read_text(encoding="utf-8"))
+    user_config["preferred_thresholds"] = 2
+    user_config["theme_pack_list"]["nagel"] = 1
+    user_config["theme_pack_list"]["und"] = 0
+    user_list_path = tmp_path / "theme_pack_list.yaml"
+    team_weight_dir = tmp_path / "theme_pack_weight"
+    team_weight_dir.mkdir()
+    for path in (user_list_path, team_weight_dir / "theme_pack_weight_team_1.yaml"):
+        with path.open("w", encoding="utf-8") as file:
+            yaml.dump(user_config, file)
 
-    assert merged["preferred_thresholds"] == 2
-    assert merged["theme_pack_list"] == {"nagel": 1, "devoured": 0}
-    assert merged["theme_pack_list_hard"] == {"excessive": -5}
+    theme_list = ThemePackList(str(CATALOG_PATH), str(user_list_path), str(team_weight_dir))
+    theme_list.load()
+
+    assert theme_list.get_value("preferred_thresholds") == 2
+    expected = {**_catalog()["theme_pack_list"], "nagel": 1}
+    assert theme_list.get_value("theme_pack_list") == expected
+    assert theme_list.get_effective_theme_pack_list(False, None, 1, True) == expected
 
 
 def test_ocr_alternatives_are_configured_on_both_sides() -> None:
