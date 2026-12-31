@@ -286,11 +286,11 @@ class MainWindow(FramelessWindow):
         """判断当前是否存在正在运行的主脚本任务。
 
         返回:
-            若主脚本线程仍在运行则返回 True，否则返回 False。
+            若主脚本子进程仍在运行则返回 True，否则返回 False。
         """
-        # 直接查询左侧主脚本线程状态，用于阻止运行中插入资源替换。
+        # 直接查询左侧主脚本子进程状态，用于阻止运行中插入资源替换。
         script = self.farming_interface.interface_left.my_script
-        return script is not None and script.isRunning()
+        return script is not None and script.is_running()
 
     def restore_window(self):
         """Restore window from minimized/hidden state and reset title bar button states"""
@@ -517,7 +517,7 @@ class MainWindow(FramelessWindow):
 
         if (
             self.farming_interface.interface_left.my_script is not None
-            and self.farming_interface.interface_left.my_script.isRunning()
+            and self.farming_interface.interface_left.my_script.is_running()
         ):
             # 确保窗口可见，以便正确显示确认对话框
             if not self.isVisible():
@@ -531,7 +531,7 @@ class MainWindow(FramelessWindow):
                 self.window(),
             )
             if message_box.exec():
-                self.farming_interface.interface_left.my_script.terminate()
+                self.farming_interface.interface_left.stop_script()
             else:
                 e.ignore()
                 return

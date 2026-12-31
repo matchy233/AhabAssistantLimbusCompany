@@ -4,7 +4,7 @@ import sys
 import threading
 from pathlib import Path
 from time import localtime, strftime, time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from ruamel.yaml import YAML, YAMLError
@@ -29,6 +29,11 @@ class Config(metaclass=SingletonMeta):
         self._save_timer = None
         self._save_interval = 1.0  # 秒：在此时间窗口内的多次修改合并为一次写盘
         self._pending_save = False
+        # 脚本运行在子进程时，两个进程各有一份 config，只有界面进程写 config.yaml，
+        # 顶层配置项的改动通过下面两个钩子在两份之间同步。
+        self._change_listener: Callable[[str, Any], None] | None = None
+        self._save_sink: Callable[[dict[str, Any]], None] | None = None
+        self._unsent_changes: dict[str, Any] = {}
         # 后台写盘线程
         self._writer_event = threading.Event()
         self._writer_thread = threading.Thread(target=self._writer_loop, name="ConfigWriter", daemon=True)
@@ -333,6 +338,12 @@ class Config(metaclass=SingletonMeta):
 
     def _save_config(self) -> None:
         """保存到配置文件（立即写盘）"""
+        if self._save_sink is not None:
+            with self._lock:
+                changes, self._unsent_changes = self._unsent_changes, {}
+            if changes:
+                self._save_sink(changes)
+            return
         # 拷贝快照后在锁外写盘，避免长时间持锁
         with self._lock:
             snapshot = self.config.model_dump()
@@ -575,6 +586,12 @@ class Config(metaclass=SingletonMeta):
             config_obj[key] = value
         else:
             setattr(self.config, key, value)
+            with self._lock:
+                if self._save_sink is not None:
+                    self._unsent_changes[key] = value
+                listener = self._change_listener
+            if listener is not None:
+                listener(key, value)
 
         # 防止 cdk 泄露
         if key == "mirrorchyan_cdk":
@@ -591,6 +608,33 @@ class Config(metaclass=SingletonMeta):
                 log.debug(f"{config_obj.__class__.__name__}::{key} change to: {value}", stacklevel=stacklevel)
         else:
             log.debug(f"{key} change to: {value}", stacklevel=stacklevel)  # 增加设置修改的信息
+
+    def set_change_listener(self, listener: Callable[[str, Any], None] | None) -> None:
+        """顶层配置项每次改动后调用 listener(key, value)；传 None 取消。"""
+        with self._lock:
+            self._change_listener = listener
+
+    def remove_change_listener(self, listener: Callable[[str, Any], None]) -> None:
+        """只在当前 listener 仍是传入的这个时才取消，后来设置的 listener 不受影响。"""
+        with self._lock:
+            if self._change_listener == listener:
+                self._change_listener = None
+
+    def redirect_saves(self, sink: Callable[[dict[str, Any]], None]) -> None:
+        """不再写 config.yaml；每次保存改为把上次保存以来改过的顶层配置项一次性交给 sink。
+
+        同一次保存里的改动一起送出，所以一组相关改动后调用 flush()，对方要么全部收到，要么全部没收到。
+        """
+        with self._lock:
+            self._save_sink = sink
+            self._unsent_changes = {}
+
+    def apply_changes(self, changes: dict[str, Any]) -> None:
+        """应用另一个进程发来的顶层配置改动，不再通知 listener，避免两边来回转发。"""
+        with self._lock:
+            for key, value in changes.items():
+                setattr(self.config, key, value)
+            self._schedule_save()
 
     def backup_config(self) -> None:
         """备份当前配置到备份目录"""

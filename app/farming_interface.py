@@ -1,6 +1,8 @@
 import sys
 from typing import Callable
 
+import win32api
+import win32con
 from PySide6.QtCore import QT_TRANSLATE_NOOP, Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QDialog, QTextEdit
@@ -32,6 +34,7 @@ from app.page_card import (
     PageMirror,
     PageSetWindows,
 )
+from app.script_process import ScriptProcess
 from app.team_setting_card import TeamSettingCard
 from module.after_completion_types import (
     ACTION_EXIT_AALC,
@@ -44,7 +47,6 @@ from module.after_completion_types import (
     POWER_ACTION_SLEEP,
     normalize_after_completion_config,
 )
-from module.automation import auto
 from module.config import TeamSetting, cfg
 from module.game_and_screen import screen
 from module.hotkey_listener import ExactGlobalHotKeys
@@ -54,7 +56,6 @@ from module.system_actions import (
     get_after_completion_config,
     set_after_completion_config,
 )
-from tasks.base.script_task_scheme import my_script_task
 from utils.utils import check_hard_mirror_time
 
 
@@ -640,46 +641,16 @@ class FarmingInterfaceLeft(QWidget):
             self._disable_setting(self.parent())
             self.create_and_start_script()
         else:
-            if cfg.set_reduce_miscontact and cfg.simulator is False:
-                # 手动停止时仍需恢复游戏窗口，但这里不再要求抢前台。
-                screen.reset_win(activate=False)
-            else:
-                if cfg.simulator_type == 0:
-                    from module.automation.input_handlers.simulator.mumu_control import (
-                        MumuControl,
-                    )
-
-                    while True:
-                        try:
-                            MumuControl.clean_connect()
-                            break
-                        except Exception:
-                            continue
-                else:
-                    from module.automation.input_handlers.simulator.simulator_control import (
-                        SimulatorControl,
-                    )
-
-                    while True:
-                        try:
-                            SimulatorControl.clean_connect()
-                            break
-                        except Exception:
-                            continue
+            self.stop_script()
             self.link_start_button.set_text("Link Start!")
             self._enable_setting(self.parent())
             self.reset_pause_resume_button()
             mediator.refresh_teams_order.emit()
-            # 检查线程是否仍在运行，如果仍在运行则执行清理，否则跳过（因为脚本已自行清理）
-            thread_was_running = self.my_script is not None and self.my_script.isRunning()
-            self.stop_script()
-            if thread_was_running:
-                auto.clear_img_cache()
             mediator.mirror_bar_kill_signal.emit()
 
     def start_tasks_from_command(self):
         """Start a command/scheduled task without toggling a running task to stop."""
-        if self.my_script is not None and self.my_script.isRunning():
+        if self.my_script is not None and self.my_script.is_running():
             log.warning("收到命令行或定时启动请求，但已有脚本正在运行，本次启动请求已安全跳过")
             return
         if self.link_start_button.get_text() != "Link Start!":
@@ -749,22 +720,39 @@ class FarmingInterfaceLeft(QWidget):
             msg = "开始进行所有任务"
             log.info(msg)
             ui_log_dispatcher.clear()
-            # 启动脚本线程
-            self.my_script = my_script_task()
-            # 设置脚本线程为守护(当程序被关闭，一起停止)
-            self.my_script.daemon = True
-            self.my_script.finished.connect(mediator.script_finished.emit)
+            self.my_script = ScriptProcess(parent=self)
+            self.my_script.finished.connect(self._on_script_process_finished)
+            self.my_script.paused_changed.connect(lambda _paused: self.sync_pause_resume_button())
             self.my_script.start()
         except Exception as e:
             log.error(f"启动脚本失败: {e}")
+            self.my_script = None
             self.link_start_button.set_text("Link Start!")
             self._enable_setting(self.parent())
             self.reset_pause_resume_button()
 
+    def _on_script_process_finished(self, run: ScriptProcess):
+        run.deleteLater()
+        # 手动停止时 stop_script 已经换掉了 my_script，旧进程退出不再触发一次收尾。
+        if run is self.my_script:
+            self.my_script = None
+            mediator.script_finished.emit()
+
     def stop_script(self):
-        if self.my_script and self.my_script.isRunning():
-            log.debug("正在终止脚本线程...")
-            self.my_script.terminate()  # 终止线程
+        run, self.my_script = self.my_script, None
+        if run is None or not run.is_running():
+            return
+        log.debug("正在结束脚本子进程...")
+        run.stop()
+        if cfg.simulator:
+            return
+        # 子进程可能停在按下鼠标和松开之间，替它松开左键。
+        if win32api.GetAsyncKeyState(win32con.VK_LBUTTON) & 0x8000:
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0)
+        if cfg.set_reduce_miscontact:
+            # 窗口样式是子进程改的，界面进程里还没有游戏窗口句柄，先取一次再恢复；不抢前台。
+            screen.handle.init_handle(screen.title)
+            screen.reset_win(activate=False)
 
     def my_stop_shortcut(self):
         current_text = self.link_start_button.get_text()
@@ -775,27 +763,18 @@ class FarmingInterfaceLeft(QWidget):
         if self.link_start_button.get_text() == "Link Start!":
             self.reset_pause_resume_button()
             return
-        auto.set_pause()
-        self.sync_pause_resume_button()
+        if self.my_script is not None:
+            self.my_script.toggle_pause()
 
     def sync_pause_resume_button(self):
         if self.link_start_button.get_text() == "Link Start!":
             self.reset_pause_resume_button()
             return
-        paused = False
-        try:
-            paused = auto.check_pause()
-        except Exception as e:
-            log.debug(f"同步暂停状态失败: {e}")
+        paused = self.my_script is not None and self.my_script.paused
         self.pause_resume_button.set_text(self.tr("继续" if paused else "暂停"))
         self.pause_resume_button.setVisible(True)
 
     def reset_pause_resume_button(self):
-        try:
-            if auto.check_pause():
-                auto.set_pause()
-        except Exception as e:
-            log.debug(f"重置暂停状态失败: {e}")
         self.pause_resume_button.setVisible(False)
 
     def connect_mediator(self):

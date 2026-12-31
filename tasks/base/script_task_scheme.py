@@ -7,7 +7,7 @@ from time import sleep, time
 import win32api
 import win32con
 from playsound3 import playsound
-from PySide6.QtCore import QT_TRANSLATE_NOOP, QMutex, QThread
+from PySide6.QtCore import QT_TRANSLATE_NOOP
 
 from app import mediator
 from app.windows_toast import TemplateToast, send_toast
@@ -339,6 +339,8 @@ def Mirror_task():
                 cfg.set_value("hard_mirror_chance", chance)
                 if chance == 0:
                     cfg.set_value("hard_mirror", False)
+            # 本局的队伍轮换和困牢次数一起提交给界面进程：子进程被结束时，这局要么整局计入，要么整局不算。
+            cfg.flush()
 
             # 更新进度条
             finish_times += 1
@@ -445,50 +447,10 @@ def script_task() -> None | int:
         return 0
 
 
-class my_script_task(QThread):
-    def __init__(self):
-        # 初始化，构造函数
-        super().__init__()
-        self.mutex = QMutex()
-
-    def run(self):
-        self.mutex.lock()
-
-        try:
-            self._run()
-        except (
-            ConnectionError,
-            userStopError,
-            unableToFindTeamError,
-            unexpectNumError,
-            cannotOperateGameError,
-            netWorkUnstableError,
-            backMainWinError,
-            withOutGameWinError,
-            notWaitError,
-            withOutPicError,
-            withOutAdminError,
-        ) as e:
-            self.exception = e
-        except Exception as e:
-            self.exception = e
-            log.exception("脚本线程执行失败")
-        finally:
-            retry_monitor.stop()
-            self.mutex.unlock()
-
-    def terminate(self):
-        retry_monitor.stop()
-        super().terminate()
-        # TerminateThread 不会释放被杀线程持有的 RLock,换新锁防止后续任务取锁永久阻塞
-        auto.reset_safety_locks()
-
-    """def stop(self):
-        self.running=False
-        self.finished_signal.emit()"""
-
-    def _run(self):
-        keep_awake_enabled = bool(cfg.get_value("experimental_keep_screen_awake", False))
+def run_script() -> None:
+    """跑一次全部任务。在脚本子进程里调用（见 app/script_worker.py），停止时整个子进程被结束。"""
+    keep_awake_enabled = bool(cfg.get_value("experimental_keep_screen_awake", False))
+    try:
         try:
             if keep_awake_enabled:
                 apply_power_keep_awake(True)
@@ -499,6 +461,24 @@ class my_script_task(QThread):
             if keep_awake_enabled:
                 # 先切回 AALC 再释放线程级防息屏，避免游戏仍持有前台时继续阻止息屏。
                 mediator.request_focus.emit()
-                self.msleep(800)  # 覆盖 WinRT toast 异步归还焦点（延迟约 600ms），再释放防息屏
+                sleep(0.8)  # 覆盖 WinRT toast 异步归还焦点（延迟约 600ms），再释放防息屏
                 apply_power_keep_awake(False)
             auto.clear_img_cache()
+    except (
+        ConnectionError,
+        userStopError,
+        unableToFindTeamError,
+        unexpectNumError,
+        cannotOperateGameError,
+        netWorkUnstableError,
+        backMainWinError,
+        withOutGameWinError,
+        notWaitError,
+        withOutPicError,
+        withOutAdminError,
+    ):
+        pass
+    except Exception:
+        log.exception("脚本执行失败")
+    finally:
+        retry_monitor.stop()
