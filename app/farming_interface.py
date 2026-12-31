@@ -46,6 +46,7 @@ from module.after_completion_types import (
 )
 from module.automation import auto
 from module.config import TeamSetting, cfg
+from module.config.runtime_state import DEFAULT_TIMESTAMP
 from module.game_and_screen import screen
 from module.hotkey_listener import ExactGlobalHotKeys
 from module.logger import log
@@ -296,23 +297,27 @@ class AfterCompletionSelector(QFrame):
         # UI 层统一先规范化一次，避免一次性设置把脏值写入配置。
         normalized_actions, normalized_power = normalize_after_completion_config(actions, power_action)
         if persist:
+            cfg.clear_session_overrides("after_completion_actions", "after_completion_power_action")
             set_after_completion_config(normalized_actions, normalized_power)
         else:
-            cfg.unsaved_set_value("after_completion_actions", normalized_actions)
-            cfg.unsaved_set_value("after_completion_power_action", normalized_power)
+            # 一次性设置只放进会话覆盖，不写盘，也不会被之后任何一次保存带进 config.yaml
+            cfg.set_session_overrides(
+                {"after_completion_actions": normalized_actions, "after_completion_power_action": normalized_power}
+            )
 
     def apply_selection(self, actions: list[str], power_action: str, permanent: bool):
-        cfg.unsaved_set_value("keep_after_completion", permanent)
+        if permanent:
+            cfg.clear_session_overrides("keep_after_completion")
+            cfg.set_value("keep_after_completion", True)
+        else:
+            cfg.set_session_overrides({"keep_after_completion": False})
         self._set_after_completion_config(actions, power_action, persist=permanent)
         self.refresh_from_config()
         self._close_dialog()
 
     def set_from_external(self, actions: list[str], power_action: str):
         # 命令行/定时注入视为一次性设置，不覆盖用户默认偏好
-        cfg.unsaved_set_value("keep_after_completion", False)
-        self._set_after_completion_config(actions, power_action, persist=False)
-        self.refresh_from_config()
-        self._close_dialog()
+        self.apply_selection(actions, power_action, permanent=False)
 
     def _apply_from_dialog(self, actions: list[str], power_action: str, permanent: bool, dialog: QDialog):
         self.apply_selection(actions, power_action, permanent)
@@ -563,18 +568,14 @@ class FarmingInterfaceLeft(QWidget):
             if cfg.auto_hard_mirror:
                 from datetime import datetime
 
-                if cfg.last_auto_change == 1715990400:
+                if cfg.last_auto_change == DEFAULT_TIMESTAMP:
                     cfg.set_value("last_auto_change", datetime.now().timestamp())
-                    cfg.flush()
                 if check_hard_mirror_time():
                     log.info("识别到新的困牢周期，自动切换困难镜牢，设置困牢次数为3")
-                    cfg.set_value("last_auto_change", datetime.now().timestamp())
-                    cfg.set_value("hard_mirror", True)
-                    cfg.set_value("hard_mirror_chance", 3)
-                    cfg.flush()
-                # 自动切换到困难模式时，同步保留困难模式开关状态
+                    cfg.start_hard_mirror_period(datetime.now().timestamp())
+                # 本周期的困牢次数还没用完（例如重启过 AALC）时，本次运行继续开启困难模式
                 if cfg.hard_mirror_chance > 0:
-                    cfg.set_value("hard_mirror", True)
+                    cfg.set_temporary_flag("hard_mirror", True, permanent=False)
                     log.debug(f"困难镜牢模式启用中，剩余次数：{cfg.hard_mirror_chance}")
 
             # 检查队伍配置状况

@@ -205,7 +205,7 @@ def retry():
     为保证稳定性，retry 内循环始终刷新截图，避免复用旧帧导致误判。
     """
     start_time = time.time()
-    is_windows = not cfg.config.simulator
+    is_windows = not cfg.simulator
     if is_windows:
         saved_hwnd = screen.handle.hwnd
     while True:

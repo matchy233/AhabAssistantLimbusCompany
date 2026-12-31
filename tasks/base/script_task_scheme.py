@@ -87,9 +87,7 @@ def onetime_mir_process(team_setting: TeamSetting, team_num: int):
     # 实时检查是否需要切换到困难镜牢
     if cfg.auto_hard_mirror and check_hard_mirror_time():
         log.info("检测到新的困牢周期，实时切换困难镜牢，设置困牢次数为3")
-        cfg.set_value("last_auto_change", datetime.now().timestamp())
-        cfg.set_value("hard_mirror", True)
-        cfg.set_value("hard_mirror_chance", 3)
+        cfg.start_hard_mirror_period(datetime.now().timestamp())
 
     # 进行一次镜牢
     try:
@@ -270,7 +268,7 @@ def Daily_task_wrapper(get_reward=None):
         thread_times = cfg.set_thread_count
         if get_reward and get_reward == "thread":
             thread_times -= 1
-        if cfg.config.use_continuous_combat and cfg.use_continuous_combat_select > 0:
+        if cfg.use_continuous_combat and cfg.use_continuous_combat_select > 0:
             max_times = cfg.use_continuous_combat_select
             _batch_combat(onetime_EXP_process, exp_times, max_times)
             _batch_combat(onetime_thread_process, thread_times, max_times)
@@ -335,10 +333,7 @@ def Mirror_task():
             cfg.rotate_team_queue()
             mir_times -= 1
             if cfg.hard_mirror and cfg.auto_hard_mirror:
-                chance = cfg.hard_mirror_chance - 1
-                cfg.set_value("hard_mirror_chance", chance)
-                if chance == 0:
-                    cfg.set_value("hard_mirror", False)
+                cfg.use_hard_mirror_chance()
 
             # 更新进度条
             finish_times += 1

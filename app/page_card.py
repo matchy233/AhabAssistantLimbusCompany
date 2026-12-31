@@ -42,7 +42,7 @@ from app.base_tools import BaseCheckBox, BaseComboBox
 from app.common.ui_config import get_theme_aware_text_browser_qss
 from app.language_manager import LanguageManager
 from app.widget.custom_segmented_widget import CustomSegmentedWidget
-from module.config import TeamSetting, cfg, theme_list
+from module.config import cfg, theme_list
 from module.config.team_import_export import apply_team_settings, import_team_settings
 from module.help_links import OpenExternal, ScrollTo, ShowDoc, resolve_help_link
 from module.logger import log
@@ -653,9 +653,7 @@ class PageMirror(PageCard):
             finally:
                 self.page_general.setUpdatesEnabled(True)
 
-            if cfg.config.teams.get(f"{number}", None) is None:
-                cfg.config.teams[f"{number}"] = TeamSetting()
-                cfg.normalize_and_sync_team_state()
+            if cfg.add_team(number):
                 theme_list.create_team_weight_config(number)
 
     def show_team_creation_menu(self):
@@ -718,12 +716,6 @@ class PageMirror(PageCard):
         # 应用导入的设置
         try:
             apply_team_settings(team_num, team_setting, theme_pack_weight)
-
-            # 添加到 teams_be_select 和 teams_order
-            while len(cfg.config.teams_be_select) < team_num:
-                cfg.config.teams_be_select.append(False)
-            while len(cfg.config.teams_order) < team_num:
-                cfg.config.teams_order.append(0)
 
             # 刷新界面
             self.get_setting()
@@ -791,7 +783,7 @@ class PageMirror(PageCard):
 
     def refresh(self):
         mirror_teams = self.findChildren(MirrorTeamCombination)
-        teams_order = cfg.config.teams_order
+        teams_order = cfg.teams_order
         for team in mirror_teams:
             number = team.team_number
             idx = number - 1

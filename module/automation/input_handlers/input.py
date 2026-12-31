@@ -103,7 +103,7 @@ class WinAbstractInput(AbstractInput):
 
     def __init__(self) -> None:
         super().__init__()
-        self.use_post_message = cfg.config.use_post_message
+        self.use_post_message = cfg.use_post_message
 
     def get_mouse_position(self) -> tuple[int, int]:
         """获取鼠标当前位置
@@ -534,7 +534,7 @@ class BackgroundInput(WinAbstractInput, metaclass=SingletonMeta):
         long_positon = win32api.MAKELONG(x, y)
         if self.use_post_message:
             win32api.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, 0, long_positon)
-            sleep(0.02 + cfg.config.mouse_down_duration)
+            sleep(0.02 + cfg.mouse_down_duration)
         else:
             win32api.SendMessage(hwnd, win32con.WM_LBUTTONDOWN, 0, long_positon)
             sleep(0.01)
@@ -919,7 +919,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         long_positon = win32api.MAKELONG(x, y)
         if self.use_post_message:
             win32api.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, 0, long_positon)
-            sleep(0.02 + cfg.config.mouse_down_duration)
+            sleep(0.02 + cfg.mouse_down_duration)
         else:
             win32api.SendMessage(hwnd, win32con.WM_LBUTTONDOWN, 0, long_positon)
             sleep(0.01)

@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,34 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     os.chdir(REPO_ROOT)
     if _session_sandbox is not None:
         shutil.rmtree(_session_sandbox, ignore_errors=True)
+
+
+@pytest.fixture
+def config_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """独立的配置工作目录：复制 assets/config/ 并切换到 tmp_path。"""
+    shutil.copytree(REPO_ROOT / "assets" / "config", tmp_path / "assets" / "config")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.fixture
+def make_config(config_sandbox: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], object]:
+    """在 config_sandbox 里构造新的 Config 实例（绕过进程内单例），模拟一次程序启动。"""
+    from module.config.config import Config
+    from utils.singletonmeta import SingletonMeta
+
+    monkeypatch.setitem(SingletonMeta._instances, Config, None)
+
+    def start() -> Config:
+        SingletonMeta._instances.pop(Config, None)
+        return Config(
+            "assets/config/version.txt",
+            "assets/config/config.example.yaml",
+            "config.yaml",
+            "config_backup",
+        )
+
+    return start
 
 
 @pytest.fixture(scope="session")
