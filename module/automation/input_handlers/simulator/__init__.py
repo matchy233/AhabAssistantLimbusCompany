@@ -1,6 +1,12 @@
 import numpy as np
 
 
+def ensure_game_launched(monkey_output: str) -> None:
+    """monkey 找不到包时只打印文字、不报错。"""
+    if "No activities found to run" in monkey_output or "monkey aborted" in monkey_output:
+        raise RuntimeError("模拟器中未安装 Limbus Company，请安装后再启动")
+
+
 def random_normal_distribution(a, b, n=5):
     output = np.mean(np.random.uniform(a, b, size=n))
     return output

@@ -10,7 +10,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from functools import partial
-from time import sleep
 
 import cv2
 import numpy as np
@@ -23,7 +22,7 @@ from utils.utils import run_as_user
 
 from .. import AbstractInput
 from ..scroll_swipe import build_scroll_swipe_plan
-from . import insert_swipe
+from . import ensure_game_launched, insert_swipe
 
 usual_key_code = {
     "q": 16,
@@ -233,6 +232,8 @@ class MumuControl(AbstractInput):
     connection_device = None
     _SUPPORTED_DLL_VERSIONS = ("12.0", "15.0")
     _NEMU_CONNECT_RETRY_THRESHOLD = 3
+    _MAX_START_ATTEMPTS = 8
+    _MAX_START_GAME_ATTEMPTS = 6
 
     # 截图在途超过该时长视为卡死（正常截图远小于此值），届时弃用旧调用链并换新重试
     _SCREENSHOT_STUCK_DEADLINE = 10.0
@@ -279,10 +280,8 @@ class MumuControl(AbstractInput):
         self.start_game_times = 0
 
         self.mumu_control_api_backend()
-        if self.exe_path:
-            log.debug(f"MumuControl.__init__: exe_path 已初始化 -> {self.exe_path}")
-        else:
-            log.warning("MumuControl.__init__: exe_path 未初始化, 将由 start() 异常 fallback 重试")
+        if not self.exe_path or not os.path.exists(self.exe_path):
+            raise RuntimeError("未找到 MuMu 模拟器，请确认已安装后再启动")
         self.start()
         self.adb_connect()
 
@@ -331,107 +330,106 @@ class MumuControl(AbstractInput):
         return self.device
 
     def start_game(self):
-        device = self.adb_device()
-        try:
-            device.app_start(self.game_package_name)
-        except Exception as e:
-            log.error(f"启动游戏失败，失败原因为{str(e)}")
-            log.error(
-                "启动游戏失败，请确认是否安装了Limbus Company，五秒后将重新尝试启动，每5次失败后将重启模拟器继续尝试"
-            )
-            if self.package_list is False:
-                self.package_list = True
-                command = [
-                    self.exe_path,
-                    "control",
-                    "-v",
-                    str(self.multi_instance_number),
-                    "app",
-                    "info",
-                    "-i",
-                ]
-                no_window_flag = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0x08000000
-                result = subprocess.run(
-                    command,
-                    universal_newlines=True,
-                    capture_output=True,
-                    check=True,
-                    encoding="utf-8",
-                    creationflags=no_window_flag,
+        self.adb_device()
+        for attempt in range(self._MAX_START_GAME_ATTEMPTS + 1):
+            try:
+                output = self.device.shell(
+                    ["monkey", "-p", self.game_package_name, "-c", "android.intent.category.LAUNCHER", "1"]
                 )
-                log.debug(f"获取到的应用列表列表：{result.stdout}")
-            sleep(5)
-            if self.start_game_times > 0 and self.start_game_times % 5 == 0:
-                self.close_simulator()
-                self.start()
-            self.start_game_times += 1
-            self.start_game()
+            except Exception as e:
+                log.error(f"启动游戏失败，失败原因为{str(e)}")
+                if attempt >= self._MAX_START_GAME_ATTEMPTS:
+                    raise RuntimeError(f"启动游戏失败，已尝试 {attempt + 1} 次") from e
+                log.error(
+                    "启动游戏失败，请确认是否安装了Limbus Company，五秒后将重新尝试启动，每5次失败后将重启模拟器继续尝试"
+                )
+                if self.package_list is False:
+                    self.package_list = True
+                    command = [
+                        self.exe_path,
+                        "control",
+                        "-v",
+                        str(self.multi_instance_number),
+                        "app",
+                        "info",
+                        "-i",
+                    ]
+                    no_window_flag = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0x08000000
+                    result = subprocess.run(
+                        command,
+                        universal_newlines=True,
+                        capture_output=True,
+                        check=True,
+                        encoding="utf-8",
+                        creationflags=no_window_flag,
+                    )
+                    log.debug(f"获取到的应用列表列表：{result.stdout}")
+                time.sleep(5)
+                if attempt > 0 and attempt % 5 == 0:
+                    self.close_simulator()
+                    self.start()
+            else:
+                ensure_game_launched(output)
+                return
 
     def mumu_control_api_backend(self):
-        if os.name == "nt":
+        if os.name != "nt":
+            return None
+        import winreg
+        from pathlib import Path
+
+        software_name = [
+            "MuMuPlayer-12.0",
+            "MuMuPlayer",
+            "MuMuPlayerGlobal-12.0",
+            "MuMuPlayerGlobal",
+            "YXArkNights-12.0",
+        ]
+        found_any_key = False
+        for name in software_name:
             try:
-                import winreg
-
-                # 读取注册表中的键值
-                software_name = [
-                    "MuMuPlayer-12.0",
-                    "MuMuPlayer",
-                    "MuMuPlayerGlobal-12.0",
-                    "MuMuPlayerGlobal",
-                    "YXArkNights-12.0",
-                ]
-                key = None
-                for name in software_name:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    rf"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{name}",
+                ) as key:
+                    found_any_key = True
+                    display_icon, _ = winreg.QueryValueEx(key, "DisplayIcon")
                     try:
-                        key = winreg.OpenKey(
-                            winreg.HKEY_LOCAL_MACHINE,
-                            rf"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{name}",
-                        )
-                        if key:
-                            break
-                    except:
-                        continue
-                if not key:
-                    log.debug("mumu_control_api_backend: 未在注册表中找到任何匹配的MuMu安装项")
-                    return None
-                self.install_path = os.path.dirname(winreg.QueryValueEx(key, "DisplayIcon")[0]).strip('"')
-                mumu_version, _ = winreg.QueryValueEx(key, "DisplayVersion")
-                winreg.CloseKey(key)
-            except:
-                log.error(
-                    "读取注册表失败，无法获取MuMu安装路径，也可能是未安装MuMu模拟器，或使用了某种特供版本",
-                    exc_info=True,
-                )
-                return None
-            # 修改路径，使其指向MuMuManager.exe
-            self.exe_path = os.path.join(self.install_path, "MuMuManager.exe")
-            log.debug(
-                f"mumu_control_api_backend: 注册表命中, install_path={self.install_path}, mumu_version={mumu_version}"
-            )
-            if not os.path.isfile(self.exe_path):
-                log.debug(f"mumu_control_api_backend: exe_path 默认路径不存在 ({self.exe_path}), 尝试 shell 降级")
-                from pathlib import Path
+                        mumu_version, _ = winreg.QueryValueEx(key, "DisplayVersion")
+                    except OSError:
+                        mumu_version = ""
+            except OSError:
+                continue
+            if not isinstance(display_icon, str) or not display_icon.strip():
+                continue
+            install_path = os.path.dirname(display_icon).strip('"')
 
-                exe_path = Path(self.exe_path)
-                parts = list(exe_path.parts)
+            exe_path = os.path.join(install_path, "MuMuManager.exe")
+            log.debug(
+                f"mumu_control_api_backend: 注册表命中 {name}, install_path={install_path}, mumu_version={mumu_version}"
+            )
+            if not os.path.isfile(exe_path):
+                log.debug(f"mumu_control_api_backend: exe_path 默认路径不存在 ({exe_path}), 尝试 shell 降级")
+                parts = list(Path(exe_path).parts)
                 if len(parts) >= 2:
                     parts[-2] = "shell"
-                new_exe_path = Path(*parts)
-                new_exe_path_str = str(new_exe_path)
-                self.exe_path = new_exe_path_str
-                if not os.path.isfile(self.exe_path):
-                    log.error(
-                        f"查找MuMuManager.exe失败，路径{self.exe_path}不存在，请检查MuMu模拟器是否安装或是否为特供版本"
-                    )
-                    return None
-                log.debug(f"mumu_control_api_backend: shell 降级成功, exe_path={self.exe_path}")
+                exe_path = str(Path(*parts))
+                if not os.path.isfile(exe_path):
+                    log.warning(f"查找MuMuManager.exe失败，路径{exe_path}不存在，继续检查其余注册表项")
+                    continue
+                log.debug(f"mumu_control_api_backend: shell 降级成功, exe_path={exe_path}")
 
-            def detect_major_version():
-                match = re.match(r"^(\d+)\.", mumu_version)
-                if match:
-                    return int(match.group(1))
+            self.install_path = install_path
+            self.exe_path = exe_path
+            match = re.match(r"^(\d+)\.", str(mumu_version))
+            self.mumu_version = int(match.group(1)) if match else None
+            return
 
-            self.mumu_version = detect_major_version()
+        if not found_any_key:
+            log.debug("mumu_control_api_backend: 未在注册表中找到任何匹配的MuMu安装项")
+        else:
+            log.error("所有匹配的 MuMu 注册表项均未找到有效的 MuMuManager.exe，请检查 MuMu 模拟器是否已安装")
+        return None
 
     def get_mumu_adb_port(self, multi_instance_number=None, _depth=0):
         _MAX_DEPTH = 3
@@ -456,6 +454,8 @@ class MumuControl(AbstractInput):
         except userStopError:
             raise
         except Exception as e:
+            if getattr(self, "_in_start", False):
+                raise
             if _depth >= _MAX_DEPTH:
                 log.warning(f"get_mumu_adb_port 重试耗尽 ({_MAX_DEPTH}轮)，使用默认端口计算")
                 return f"127.0.0.1:{int(self.multi_instance_number) * 32 + 16384}"
@@ -466,50 +466,55 @@ class MumuControl(AbstractInput):
             return self.get_mumu_adb_port(multi_instance_number, _depth + 1)
 
     def start(self):
+        self._in_start = True
         try:
-            log.debug(f"开始启动MUMU模拟器实例编号{self.multi_instance_number}")
-            keptlive = self.get_app_keptlive()
-            if keptlive:
-                log.info("检测到启用了应用后台保活功能，即将关闭")
-                if self.get_launch_status() == "start_finished":
-                    log.info("检测到模拟器处于启用状态，为关闭应用后台保活，需执行重启")
-                    self.stop()
-                self.disable_app_keptlive()
-            else:
-                log.debug("未启用应用后台保活功能,可正常运行")
-            # 使用mumumanager控制模拟器开启与关闭
-            command = [
-                self.exe_path,
-                "control",
-                "-v",
-                str(self.multi_instance_number),
-                "launch",
-            ]
-            run_as_user(command)
-            # 等待模拟器启动完成
-            for _ in range(cfg.start_emulator_timeout):
-                time.sleep(1)
-                if self.get_launch_status() == "start_finished":
-                    log.debug("start: 模拟器启动状态确认为 start_finished")
-                    break
-            else:
-                log.warning(f"start: 模拟器启动等待超时 ({cfg.start_emulator_timeout}s), 状态可能仍为未启动")
-            self.port = self.get_mumu_adb_port()
-            self.load_dll()
-            log.debug(f"MUMU模拟器编号{self.multi_instance_number}启动完成")
-            self.connect()
-        except userStopError:
-            raise
-        except NemuIpcError as e:
-            self._record_nemu_connect_failure()
-            log.warning(f"start: 启动过程异常 ({type(e).__name__}: {e}), 触发 fallback 重试")
-            self.mumu_control_api_backend()
-            self.start()
-        except Exception as e:
-            self._nemu_connect_failures = 0
-            log.warning(f"start: 启动过程异常 ({type(e).__name__}: {e}), 触发 fallback 重试")
-            self.mumu_control_api_backend()
-            self.start()
+            for _ in range(self._MAX_START_ATTEMPTS):
+                try:
+                    log.debug(f"开始启动MUMU模拟器实例编号{self.multi_instance_number}")
+                    keptlive = self.get_app_keptlive()
+                    if keptlive:
+                        log.info("检测到启用了应用后台保活功能，即将关闭")
+                        if self.get_launch_status() == "start_finished":
+                            log.info("检测到模拟器处于启用状态，为关闭应用后台保活，需执行重启")
+                            self.stop()
+                        self.disable_app_keptlive()
+                    else:
+                        log.debug("未启用应用后台保活功能,可正常运行")
+                    # 使用mumumanager控制模拟器开启与关闭
+                    command = [
+                        self.exe_path,
+                        "control",
+                        "-v",
+                        str(self.multi_instance_number),
+                        "launch",
+                    ]
+                    run_as_user(command)
+                    # 等待模拟器启动完成
+                    for _ in range(cfg.start_emulator_timeout):
+                        time.sleep(1)
+                        if self.get_launch_status() == "start_finished":
+                            log.debug("start: 模拟器启动状态确认为 start_finished")
+                            break
+                    else:
+                        log.warning(f"start: 模拟器启动等待超时 ({cfg.start_emulator_timeout}s), 状态可能仍为未启动")
+                    self.port = self.get_mumu_adb_port()
+                    self.load_dll()
+                    log.debug(f"MUMU模拟器编号{self.multi_instance_number}启动完成")
+                    self.connect()
+                    return
+                except userStopError:
+                    raise
+                except NemuIpcError as e:
+                    self._record_nemu_connect_failure()
+                    log.warning(f"start: 启动过程异常 ({type(e).__name__}: {e}), 触发 fallback 重试")
+                    self.mumu_control_api_backend()
+                except Exception as e:
+                    self._nemu_connect_failures = 0
+                    log.warning(f"start: 启动过程异常 ({type(e).__name__}: {e}), 触发 fallback 重试")
+                    self.mumu_control_api_backend()
+            raise RuntimeError(f"MuMu 模拟器启动失败，已尝试 {self._MAX_START_ATTEMPTS} 次")
+        finally:
+            self._in_start = False
 
     def close_simulator(self):
         command = [
@@ -619,8 +624,7 @@ class MumuControl(AbstractInput):
             raise
         except Exception as e:
             log.error(f"获取安卓版本失败：{e}", exc_info=True)  # 记录完整堆栈
-            self.mumu_control_api_backend()
-            return self.get_android_version()
+            raise
 
     def get_app_keptlive(self):
         # 获取应用保活状态
@@ -663,8 +667,7 @@ class MumuControl(AbstractInput):
             raise
         except Exception as e:
             log.error(f"获取应用保活状态失败：{e}", exc_info=True)  # 记录完整堆栈
-            self.mumu_control_api_backend()
-            return self.get_app_keptlive()
+            raise
 
     def disable_app_keptlive(self):
         # 关闭后台保活

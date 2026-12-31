@@ -105,6 +105,9 @@ def to_get_reward():
         back_init_menu()
 
 
+MAX_WINDOW_ATTEMPTS = 10
+
+
 def init_game():
     log.debug("初始化游戏")
     if cfg.simulator:
@@ -153,8 +156,12 @@ def init_game():
             SimulatorControl.connection_device.start_game()
     else:
         game_process.start_game()
-        while not screen.init_handle():
+        for _ in range(MAX_WINDOW_ATTEMPTS):
+            if screen.init_handle():
+                break
             sleep(10)
+        else:
+            raise RuntimeError("启动游戏后一直没有出现游戏窗口，请确认游戏能正常启动")
         if cfg.set_windows:
             screen.set_win()
 

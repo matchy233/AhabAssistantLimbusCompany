@@ -15,6 +15,7 @@ from utils.adb_endpoint import build_adb_endpoint
 
 from .. import AbstractInput
 from ..scroll_swipe import build_scroll_swipe_plan
+from . import ensure_game_launched
 from .bluestacks_control import (
     BLUESTACKS_SIMULATOR_TYPE,
     BlueStacksLauncher,
@@ -250,7 +251,7 @@ class SimulatorControl(AbstractInput):
             log.debug("游戏已在模拟器前台运行，跳过重复启动")
             return
 
-        self.simulator_device.shell(
+        output = self.simulator_device.shell(
             [
                 "monkey",
                 "-p",
@@ -261,6 +262,7 @@ class SimulatorControl(AbstractInput):
             ],
             timeout=ADB_GAME_START_TIMEOUT,
         )
+        ensure_game_launched(output)
 
     def _wait_for_android_boot(self) -> None:
         timeout = max(1, int(cfg.start_emulator_timeout))

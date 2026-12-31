@@ -1,5 +1,6 @@
 import os
 import webbrowser
+import winreg
 from time import sleep, time
 
 import psutil
@@ -9,15 +10,33 @@ from module.config import cfg
 from utils.singletonmeta import SingletonMeta
 
 
+def steam_says_installed() -> bool | None:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\Apps\1973530") as key:
+            return winreg.QueryValueEx(key, "Installed")[0] == 1
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
 class Game(metaclass=SingletonMeta):
     def __init__(self, logger):
-        self.game_path = cfg.game_path
         self.game_url = "steam://rungameid/1973530"
         self.log = logger
         self.process_name = cfg.game_process_name
         self.game_path_exists = True
         self.last_check_time = None
         self.check_in_short_time = 0
+
+    @property
+    def game_path(self) -> str:
+        override = self.__dict__.get("game_path")
+        return cfg.game_path if override is None else override
+
+    @game_path.setter
+    def game_path(self, value: str | None) -> None:
+        self.__dict__["game_path"] = value
 
     def check_game_alive(self):
         """检查游戏是否存活：进程与主窗口都在才算存活。
@@ -62,9 +81,12 @@ class Game(metaclass=SingletonMeta):
             else:
                 return True
 
-        if not os.path.exists(self.game_path):
-            self.log.error(f"游戏路径不存在：{self.game_path}，使用steam命令启动...")
-            self.game_path_exists = False
+        game_path = self.game_path
+        self.game_path_exists = os.path.exists(game_path)
+        if not self.game_path_exists:
+            self.log.error(f"游戏路径不存在：{game_path}，使用steam命令启动...")
+            if steam_says_installed() is False:
+                raise RuntimeError("未安装 Limbus Company，请安装或在设置中填写游戏路径")
 
         try:
             # 调用系统打开该 URL（会触发 Steam 启动游戏）
@@ -72,8 +94,8 @@ class Game(metaclass=SingletonMeta):
             self.log.info("使用steam命令启动游戏")
             sleep(5)
             if not self.check_game_alive() and self.game_path_exists:
-                os.startfile(self.game_path)
-                self.log.info(f"游戏启动：{self.game_path}")
+                os.startfile(game_path)
+                self.log.info(f"游戏启动：{game_path}")
             return True
         except Exception as e:
             self.log.error(f"启动游戏时发生错误：{e}")
