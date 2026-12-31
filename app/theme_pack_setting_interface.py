@@ -4,14 +4,13 @@ from collections import deque
 from functools import lru_cache
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -19,24 +18,28 @@ from qfluentwidgets import (
     Action,
     BodyLabel,
     DropDownPushButton,
+    FluentTitleBar,
     InfoBarPosition,
     PrimaryPushButton,
     PushButton,
     RoundMenu,
     ScrollArea,
-    SubtitleLabel,
+    SimpleCardWidget,
+    StrongBodyLabel,
     TitleLabel,
-    isDarkTheme,
+    qconfig,
 )
 from qfluentwidgets import (
     FluentIcon as FIF,
 )
-from qframelesswindow import FramelessDialog, StandardTitleBar
+from qframelesswindow import FramelessDialog
 from ruamel.yaml import YAML
 
 from app.base_tools import BaseSpinBox
 from app.card.messagebox_custom import BaseInfoBar, MessageBoxConfirm, MessageBoxEdit
+from app.common.theme import TITLE_BAR_HEIGHT, Spacing, render_qss
 from app.language_manager import LanguageManager
+from app.widget.custom_segmented_widget import CustomSegmentedWidget
 from module import THEME_PACK_LIST_EXAMPLE_PATH
 from module.config import cfg, theme_list
 from module.config.theme_pack_import_export import (
@@ -48,7 +51,18 @@ from module.config.theme_pack_import_export import (
 )
 
 THEME_PACK_PREVIEW_SIZE = QSize(150, 272)
+THEME_PACK_CARD_WIDTH = 216
 THEME_PACK_CARD_BATCH_SIZE = 5
+
+_DIALOG_QSS = """
+    ThemePackSettingDialog {
+        background-color: $window;
+    }
+    #button_widget {
+        background-color: $surface_subtle;
+        border-top: 1px solid $divider;
+    }
+"""
 
 # 英文key到中文名称的映射表（普通模式）
 THEME_PACK_NAME_MAP = {
@@ -334,20 +348,16 @@ def load_theme_pack_preview(image_path: str) -> QPixmap:
     )
 
 
-class ThemePackImageLabel(QLabel):
+class ThemePackImageLabel(BodyLabel):
     """显示主题包封面，透明区域直接透出卡片底色。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(THEME_PACK_PREVIEW_SIZE)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setScaledContents(False)
-        self.setAutoFillBackground(False)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setStyleSheet("background: transparent;")
 
 
-class ThemePackCard(QFrame):
+class ThemePackCard(SimpleCardWidget):
     """单个主题包卡片组件"""
 
     weight_changed = Signal(str, int, bool, bool)  # pack_key, weight, is_hard, is_cn
@@ -359,38 +369,33 @@ class ThemePackCard(QFrame):
         self.is_cn = is_cn  # 是否为中文配置
         self.weight = int(weight)  # 确保是整数
         self.setObjectName(f"ThemePackCard_{pack_key}_{'cn' if is_cn else 'en'}")
-        self.setFixedSize(200, 395)  # 按设置卡片尺寸
+        # 不随窗口拉宽：否则缩放时每一步都要重排所有卡片的内部控件，耗时翻倍
+        self.setFixedWidth(THEME_PACK_CARD_WIDTH)
 
         self.__init_widget()
         self.__init_layout()
-        self._apply_styles()
 
         # 设置初始权重值
         self.weight_spinbox.spin_box.setValue(self.weight)
 
     def __init_widget(self):
         self.main_layout = QVBoxLayout(self)
-        self.main_layout.setContentsMargins(10, 10, 10, 10)
-        self.main_layout.setSpacing(6)
+        self.main_layout.setContentsMargins(Spacing.M, Spacing.M, Spacing.M, Spacing.M)
+        self.main_layout.setSpacing(Spacing.S)
 
         # 图片标签允许新版 380x690 RGBA 封面完整显示透明边缘。
         self.image_label = ThemePackImageLabel(self)
 
         # 加载图片
         image_path = get_image_path(self.pack_key, self.is_hard, self.is_cn)
-        if image_path:
-            pixmap = load_theme_pack_preview(image_path)
-            if not pixmap.isNull():
-                self.image_label.setPixmap(pixmap)
-            else:
-                self.image_label.setText(self.tr("无图片"))
-                self.image_label.setStyleSheet("background-color: rgba(128, 128, 128, 0.3); border-radius: 5px;")
-        else:
+        pixmap = load_theme_pack_preview(image_path) if image_path else QPixmap()
+        if pixmap.isNull():
             self.image_label.setText(self.tr("无图片"))
-            self.image_label.setStyleSheet("background-color: rgba(128, 128, 128, 0.3); border-radius: 5px;")
+        else:
+            self.image_label.setPixmap(pixmap)
 
         # 主题包名称标签
-        self.name_label = TitleLabel()
+        self.name_label = StrongBodyLabel()
         # 初始化时从配置获取语言
         # init_lang = cfg.get_value("language_in_program", "zh_cn")
         self.name_label.setText(str(self.pack_key))
@@ -410,7 +415,7 @@ class ThemePackCard(QFrame):
 
     def __init_layout(self):
         self.main_layout.addWidget(self.image_label, 0, Qt.AlignCenter)
-        self.main_layout.addWidget(self.name_label, 0, Qt.AlignCenter)
+        self.main_layout.addWidget(self.name_label)
 
         # 权重输入区域
         self.weight_layout = QHBoxLayout()
@@ -420,79 +425,6 @@ class ThemePackCard(QFrame):
         self.weight_layout.addStretch()
 
         self.main_layout.addLayout(self.weight_layout)
-
-    def _apply_styles(self):
-        """根据当前主题设置样式表"""
-        if isDarkTheme():
-            self.setStyleSheet("""
-                ThemePackCard {
-                    background-color: rgba(255, 255, 255, 0.05);
-                    border: 1px solid rgba(255, 255, 255, 0.15);
-                    border-radius: 8px;
-                }
-                ThemePackCard:hover {
-                    background-color: rgba(255, 255, 255, 0.1);
-                    border: 1px solid rgba(255, 255, 255, 0.3);
-                }
-                TitleLabel {
-                    color: white;
-                    background-color: transparent;
-                }
-                BodyLabel {
-                    color: rgba(255, 255, 255, 0.85);
-                    background-color: transparent;
-                    border: none;
-                }
-                BaseSpinBox {
-                    background-color: transparent;
-                    border: none;
-                }
-                SpinBox {
-                    background-color: rgba(255, 255, 255, 0.08);
-                    border: 1px solid rgba(255, 255, 255, 0.2);
-                    border-radius: 4px;
-                    color: white;
-                }
-                SpinBox:hover {
-                    background-color: rgba(255, 255, 255, 0.12);
-                    border: 1px solid rgba(255, 255, 255, 0.3);
-                }
-            """)
-        else:
-            self.setStyleSheet("""
-                ThemePackCard {
-                    background-color: rgba(0, 0, 0, 0.03);
-                    border: 1px solid rgba(0, 0, 0, 0.1);
-                    border-radius: 8px;
-                }
-                ThemePackCard:hover {
-                    background-color: rgba(0, 0, 0, 0.06);
-                    border: 1px solid rgba(0, 0, 0, 0.2);
-                }
-                TitleLabel {
-                    color: black;
-                    background-color: transparent;
-                }
-                BodyLabel {
-                    color: rgba(0, 0, 0, 0.85);
-                    background-color: transparent;
-                    border: none;
-                }
-                BaseSpinBox {
-                    background-color: transparent;
-                    border: none;
-                }
-                SpinBox {
-                    background-color: rgba(255, 255, 255, 0.8);
-                    border: 1px solid rgba(0, 0, 0, 0.15);
-                    border-radius: 4px;
-                    color: black;
-                }
-                SpinBox:hover {
-                    background-color: rgba(255, 255, 255, 1);
-                    border: 1px solid rgba(0, 0, 0, 0.25);
-                }
-            """)
 
     def _on_weight_changed(self, value):
         """权重值改变时触发"""
@@ -516,6 +448,35 @@ class ThemePackCard(QFrame):
             pass  # 信号可能已经被断开或对象已被销毁
 
 
+class ThemePackGrid(QWidget):
+    """主题包卡片网格，列数随宽度变化。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._columns = 1
+        self._layout = QGridLayout(self)
+        self._layout.setSpacing(Spacing.L)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        # 忽略内容宽度：否则滚动内容不会比现有列数更窄，缩小窗口时列数减不下来
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def add_card(self, card: ThemePackCard):
+        self._layout.addWidget(card, *divmod(self._layout.count(), self._columns))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        columns = max(1, (self.width() + Spacing.L) // (THEME_PACK_CARD_WIDTH + Spacing.L))
+        if columns == self._columns:
+            return
+        # 剩余宽度留给最后一张卡片右边的空列，卡片左对齐
+        self._layout.setColumnStretch(self._columns, 0)
+        self._layout.setColumnStretch(columns, 1)
+        self._columns = columns
+        cards = [self._layout.takeAt(0).widget() for _ in range(self._layout.count())]
+        for card in cards:
+            self.add_card(card)
+
+
 class ThemePackSettingDialog(FramelessDialog):
     """主题包权重设置对话框"""
 
@@ -523,16 +484,18 @@ class ThemePackSettingDialog(FramelessDialog):
         super().__init__(parent)
         self.setObjectName("ThemePackSettingDialog")
         LanguageManager().register_component(self)
-        self.setWindowTitle(self.tr("主题包权重配置"))
-        self.setMinimumSize(1100, 600)
-        self.resize(1200, 700)
+        self.resize(QSize(1200, 700).boundedTo(parent.screen().availableGeometry().size()))
 
         # 设置自定义标题栏
-        self.setTitleBar(StandardTitleBar(self))
+        self.setTitleBar(FluentTitleBar(self))
+        self.titleBar.setFixedHeight(TITLE_BAR_HEIGHT)
+        self.titleBar.hBoxLayout.insertSpacing(0, Spacing.M)
         self.titleBar.raise_()
         # 隐藏最小化和最大化按钮
         self.titleBar.minBtn.hide()
         self.titleBar.maxBtn.hide()
+        self.setWindowIcon(QIcon("./assets/logo/my_icon_256X256.ico"))
+        self.setWindowTitle(self.tr("主题包权重配置"))
 
         # 获取当前界面语言，决定加载哪种语言的配置
         self.lang_code = cfg.get_value("language_in_program", "zh_cn")
@@ -562,25 +525,37 @@ class ThemePackSettingDialog(FramelessDialog):
         self.__init_widget()
         self.__init_layout()
         self._apply_styles()
+        qconfig.themeChanged.connect(self._apply_styles)
         self.load_theme_packs()
 
     def __init_widget(self):
+        # 普通 / 困难模式切换
+        self.mode_pivot = CustomSegmentedWidget(self)
+        # 关掉 autoDefault：否则对话框把第一项当默认按钮，在权重框里按回车会切回普通页
+        self.mode_pivot.addItem("normal", self.tr("普通模式主题包")).setAutoDefault(False)
+        self.mode_pivot.addItem("hard", self.tr("困难模式主题包")).setAutoDefault(False)
+        self.mode_pivot.setCurrentItem("normal")
+        self.mode_pivot.currentItemChanged.connect(self._show_mode)
+
         # 主滚动区域
         self.scroll_area = ScrollArea(self)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll_area.setMinimumHeight(THEME_PACK_PREVIEW_SIZE.height())
 
         # 滚动内容容器
         self.scroll_widget = QWidget()
         self.scroll_layout = QVBoxLayout(self.scroll_widget)
-        self.scroll_layout.setSpacing(20)
-        self.scroll_layout.setContentsMargins(20, 20, 20, 20)
+        self.scroll_layout.setSpacing(Spacing.L)
+        self.scroll_layout.setContentsMargins(Spacing.XL, Spacing.XL, Spacing.XL, Spacing.XL)
 
         self.scroll_area.setWidget(self.scroll_widget)
+        self.scroll_area.enableTransparentBackground()
 
         # 标题
         self.title_label = TitleLabel(self.tr("主题包权重配置"), self)
         self.title_label.setAlignment(Qt.AlignCenter)
+        self.title_label.setWordWrap(True)
 
         # 说明标签
         self.info_label = BodyLabel(
@@ -592,12 +567,13 @@ class ThemePackSettingDialog(FramelessDialog):
             self,
         )
         self.info_label.setAlignment(Qt.AlignCenter)
+        self.info_label.setWordWrap(True)
 
         # 优选阈值设置
         self.threshold_widget = QWidget(self)
         self.threshold_layout = QHBoxLayout(self.threshold_widget)
         self.threshold_layout.setContentsMargins(0, 0, 0, 0)
-        self.threshold_layout.setSpacing(8)
+        self.threshold_layout.setSpacing(Spacing.S)
 
         self.threshold_label = BodyLabel(self.tr("优选阈值"), self.threshold_widget)
         self.preferred_threshold_spinbox = BaseSpinBox(None, parent=self.threshold_widget, min_value=-10, min_step=1)
@@ -612,25 +588,18 @@ class ThemePackSettingDialog(FramelessDialog):
         self.threshold_layout.addStretch()
 
         # 普通模式分组
-        self.normal_group_label = SubtitleLabel(self.tr("普通模式主题包"), self)
-        self.normal_grid_widget = QWidget()
-        self.normal_grid_layout = QGridLayout(self.normal_grid_widget)
-        self.normal_grid_layout.setSpacing(16)
-        self.normal_grid_layout.setContentsMargins(0, 0, 0, 0)
+        self.normal_grid = ThemePackGrid(self.scroll_widget)
 
         # 困难模式分组
-        self.hard_group_label = SubtitleLabel(self.tr("困难模式主题包"), self)
-        self.hard_grid_widget = QWidget()
-        self.hard_grid_layout = QGridLayout(self.hard_grid_widget)
-        self.hard_grid_layout.setSpacing(16)
-        self.hard_grid_layout.setContentsMargins(0, 0, 0, 0)
+        self.hard_grid = ThemePackGrid(self.scroll_widget)
+        self.hard_grid.hide()
 
         # 按钮区域
         self.button_widget = QWidget()
         self.button_widget.setObjectName("button_widget")
         self.button_layout = QHBoxLayout(self.button_widget)
-        self.button_layout.setContentsMargins(20, 10, 20, 10)
-        self.button_layout.setSpacing(8)
+        self.button_layout.setContentsMargins(Spacing.XL, Spacing.M, Spacing.XL, Spacing.M)
+        self.button_layout.setSpacing(Spacing.S)
 
         # 批量操作下拉菜单按钮
         self.batch_menu_button = DropDownPushButton(self.tr("批量操作"), self)
@@ -699,71 +668,30 @@ class ThemePackSettingDialog(FramelessDialog):
         self.scroll_layout.addWidget(self.title_label)
         self.scroll_layout.addWidget(self.info_label)
         self.scroll_layout.addWidget(self.threshold_widget)
-        self.scroll_layout.addSpacing(10)
-        self.scroll_layout.addWidget(self.normal_group_label)
-        self.scroll_layout.addWidget(self.normal_grid_widget)
-        self.scroll_layout.addWidget(self.hard_group_label)
-        self.scroll_layout.addWidget(self.hard_grid_widget)
+        self.scroll_layout.addSpacing(Spacing.L)
+        self.scroll_layout.addWidget(self.normal_grid)
+        self.scroll_layout.addWidget(self.hard_grid)
         self.scroll_layout.addStretch()
         # 注意：按钮区域不再添加到滚动布局中
 
         # 主布局 - 上方是滚动区域，下方是固定按钮区域
         self.main_layout = QVBoxLayout(self)
-        self.main_layout.setContentsMargins(0, 32, 0, 0)  # 顶部留出 32px 标题栏高度
+        self.main_layout.setContentsMargins(0, TITLE_BAR_HEIGHT, 0, 0)  # 顶部留出标题栏高度
         self.main_layout.setSpacing(0)
+        self.main_layout.addSpacing(Spacing.S)
+        self.main_layout.addWidget(self.mode_pivot, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.main_layout.addSpacing(Spacing.S)
         self.main_layout.addWidget(self.scroll_area, 1)  # 滚动区域占据剩余空间
         self.main_layout.addWidget(self.button_widget)  # 按钮区域固定在底部
 
     def _apply_styles(self):
         """应用主题样式到各个组件"""
-        # 设置对话框自身样式
-        if isDarkTheme():
-            bg_color = "rgba(28, 28, 28, 1)"
-            text_color = "white"
-        else:
-            bg_color = "white"
-            text_color = "black"
+        self.setStyleSheet(render_qss(_DIALOG_QSS))
 
-        # 设置对话框自身背景色
-        self.setStyleSheet(f"""
-            ThemePackSettingDialog {{
-                background-color: {bg_color};
-            }}
-            QScrollArea > QWidget {{
-                background-color: {bg_color};
-            }}
-            #button_widget {{
-                background-color: {"#2B2B2B" if isDarkTheme() else "#f3f3f3"};
-            }}
-            TitleLabel {{
-                color: {text_color};
-                background-color: transparent;
-            }}
-            SubtitleLabel {{
-                color: {text_color};
-                background-color: transparent;
-                border-bottom: 2px solid {text_color}; padding-bottom: 4px;
-            }}
-            BodyLabel {{
-                color: {text_color};
-                background-color: transparent;
-            }}
-        """)
-
-        # 设置标题栏样式
-        self.titleBar.titleLabel.setStyleSheet(
-            f"QLabel {{ background: transparent; font-size: 13px; padding: 0 4px; color: {text_color}; }}"
-        )
-        for btn in [self.titleBar.minBtn, self.titleBar.maxBtn, self.titleBar.closeBtn]:
-            btn.setNormalColor(Qt.GlobalColor.white if isDarkTheme() else Qt.GlobalColor.black)
-            btn.setHoverColor(Qt.GlobalColor.white if isDarkTheme() else Qt.GlobalColor.black)
-            btn.setPressedColor(Qt.GlobalColor.white if isDarkTheme() else Qt.GlobalColor.black)
-        self.titleBar.closeBtn.setHoverColor(Qt.GlobalColor.white)
-
-        # 直接设置各内容区域的背景色
-        self.scroll_widget.setStyleSheet(f"background-color: {bg_color};")
-        self.normal_grid_widget.setStyleSheet(f"background-color: {bg_color};")
-        self.hard_grid_widget.setStyleSheet(f"background-color: {bg_color};")
+    def _show_mode(self, mode: str):
+        self.normal_grid.setVisible(mode == "normal")
+        self.hard_grid.setVisible(mode == "hard")
+        self.scroll_area.verticalScrollBar().setValue(0)
 
     def load_theme_packs(self):
         """排队加载主题包卡片，让对话框先完成显示。"""
@@ -777,33 +705,19 @@ class ThemePackSettingDialog(FramelessDialog):
             normal_packs = self.config_data.get("theme_pack_list", {})
             hard_packs = self.config_data.get("theme_pack_list_hard", {})
 
-        col_count = 5  # 每行5个卡片
-
-        row = 0
-        col = 0
         for pack_key, weight in normal_packs.items():
             if self.is_cn and pack_key in CN_OCR_ALTERNATIVES:
                 continue
             if not self.is_cn and pack_key in EN_OCR_ALTERNATIVES:
                 continue
-            self._pending_cards.append((pack_key, weight, False, row, col))
-            col += 1
-            if col >= col_count:
-                col = 0
-                row += 1
+            self._pending_cards.append((pack_key, weight, False))
 
-        row = 0
-        col = 0
         for pack_key, weight in hard_packs.items():
             if self.is_cn and pack_key in CN_OCR_ALTERNATIVES:
                 continue
             if not self.is_cn and pack_key in EN_OCR_ALTERNATIVES:
                 continue
-            self._pending_cards.append((pack_key, weight, True, row, col))
-            col += 1
-            if col >= col_count:
-                col = 0
-                row += 1
+            self._pending_cards.append((pack_key, weight, True))
 
         self._set_card_actions_enabled(False)
         self._card_load_timer.start(0)
@@ -811,13 +725,13 @@ class ThemePackSettingDialog(FramelessDialog):
     def _load_theme_pack_batch(self):
         """每轮创建少量卡片，避免打开对话框前长时间阻塞 UI 线程。"""
         for _ in range(min(THEME_PACK_CARD_BATCH_SIZE, len(self._pending_cards))):
-            pack_key, weight, is_hard, row, col = self._pending_cards.popleft()
-            card = ThemePackCard(pack_key, weight, is_hard=is_hard, is_cn=self.is_cn)
+            pack_key, weight, is_hard = self._pending_cards.popleft()
+            grid = self.hard_grid if is_hard else self.normal_grid
+            card = ThemePackCard(pack_key, weight, is_hard=is_hard, is_cn=self.is_cn, parent=grid)
             card.weight_changed.connect(self._on_weight_changed)
             cards = self.hard_cards if is_hard else self.normal_cards
-            layout = self.hard_grid_layout if is_hard else self.normal_grid_layout
             cards[pack_key] = card
-            layout.addWidget(card, row, col)
+            grid.add_card(card)
 
         if self._pending_cards:
             self._card_load_timer.start(0)
@@ -1188,8 +1102,8 @@ class ThemePackSettingDialog(FramelessDialog):
             )
         )
         self.threshold_label.setText(self.tr("优选阈值"))
-        self.normal_group_label.setText(self.tr("普通模式主题包"))
-        self.hard_group_label.setText(self.tr("困难模式主题包"))
+        self.mode_pivot.setItemText("normal", self.tr("普通模式主题包"))
+        self.mode_pivot.setItemText("hard", self.tr("困难模式主题包"))
         self.batch_menu_button.setText(self.tr("批量操作"))
         self.reset_action.setText(self.tr("重置为默认"))
         self.set_to_global_action.setText(self.tr("拉取全局配置"))
@@ -1204,6 +1118,14 @@ class ThemePackSettingDialog(FramelessDialog):
             card.retranslateUi()
         for card in self.hard_cards.values():
             card.retranslateUi()
+
+    def keyPressEvent(self, event):
+        # QDialog 按 Esc 直接 reject()，不触发 closeEvent，会跳过未保存确认和草稿还原。
+        # 不能改写 reject()：QDialog.closeEvent 自己也会调用它
+        if event.matches(QKeySequence.StandardKey.Cancel):
+            self.close()
+            return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event):
         """对话框关闭时注销所有组件，防止内存泄漏
