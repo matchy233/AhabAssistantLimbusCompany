@@ -1,10 +1,16 @@
-## Build Guide
+# Build Guide
 
-## Configuring the python environment
+## Configuring the Python Environment
 
-Dependencies on python version 3.12
+This project requires Python 3.13 (pinned in `.python-version`; see [requirements.txt](../../../requirements.txt) for dependencies) and `7z` on `PATH` for archive packaging.
 
-See [requirements.txt](/requirements.txt) for python library dependencies.
+Using `uv` (recommended, matches CI):
+
+```bash
+uv sync --frozen
+```
+
+Or using `pip`:
 
 ```bash
 python -m pip install --upgrade pip
@@ -12,19 +18,10 @@ pip install -r requirements.txt
 pip install pyinstaller
 ```
 
-## Build executables
+## Building a Release Package
+
+Run the build script from the repository root. It builds both `main.spec` and `updater.spec` via PyInstaller, copies `assets`, `README.md`, and `LICENSE`, compiles `i18n/*.qm`, writes `version.txt`, and archives `dist/AALC_<version>.7z`:
 
 ```bash
-pyinstaller main.spec
-```
-
-## Add other subsidiary documents
-
-```bash
-mkdir dist_release
-mv dist/* dist_release/
-cp -r 3rdparty dist_release/AALC/
-cp -r assets dist_release/AALC/
-cp LICENSE dist_release/AALC/
-cp README.md dist_release/AALC/
+uv run --frozen python scripts/build.py --version dev
 ```

@@ -2,13 +2,13 @@
 
 ## 环境配置
 
-1. **Python 版本**：项目要求 Python 3.12
+1. **Python 版本**：项目要求 Python 3.13（见 `.python-version`）
 2. **windows 环境**：目前仅支持在windows环境下开发
 
 ### 使用 uv（推荐）
 
 ```bash
-uv venv --python=3.12
+uv venv --python=3.13
 # After activate the env
 uv sync
 ```
@@ -16,8 +16,8 @@ uv sync
 ### 使用 Conda
 
 ```bash
-# 创建 Python 3.12 虚拟环境
-conda create -n aalc python=3.12
+# 创建 Python 3.13 虚拟环境
+conda create -n aalc python=3.13
 conda activate aalc
 
 # 升级 pip 并安装依赖
@@ -55,7 +55,7 @@ python scripts\translation_files_build.py
 # 手动编辑翻译
 pyside6-Linguist  .\i18n\myapp_en.ts
 
-# 更编译生成 .qm 文件
+# 编译生成 .qm 文件
 uv run .\scripts\translation_files_compile.py
 # 或者
 python scripts\translation_files_compile.py

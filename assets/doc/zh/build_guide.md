@@ -1,10 +1,16 @@
 # 构建指南
 
-## 配置python环境
+## 配置 Python 环境
 
-依赖python3.12版本
+项目依赖 Python 3.13（版本固定在 `.python-version`，库依赖见 [requirements.txt](../../../requirements.txt)），打包压缩还需要 `7z` 在 `PATH` 中可用。
 
-python库依赖见[requirements.txt](/requirements.txt)
+使用 `uv`（推荐，与 CI 一致）：
+
+```bash
+uv sync --frozen
+```
+
+或使用 `pip`：
 
 ```bash
 python -m pip install --upgrade pip
@@ -12,19 +18,10 @@ pip install -r requirements.txt
 pip install pyinstaller
 ```
 
-## 构建可执行文件
+## 构建发布包
+
+在仓库根目录运行构建脚本（会依次通过 PyInstaller 构建 `main.spec` 与 `updater.spec`、复制 `assets`/`README.md`/`LICENSE`、编译 `i18n/*.qm`、注入 `version.txt` 并生成 `dist/AALC_<version>.7z`）：
 
 ```bash
-pyinstaller main.spec
-```
-
-## 添加其他附属文件
-
-```bash
-mkdir dist_release
-mv dist/* dist_release/
-cp -r 3rdparty dist_release/AALC/
-cp -r assets dist_release/AALC/
-cp LICENSE dist_release/AALC/
-cp README.md dist_release/AALC/
+uv run --frozen python scripts/build.py --version dev
 ```

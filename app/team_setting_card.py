@@ -1393,10 +1393,10 @@ class ObserveEgoGiftModule(QFrame):
             self.selection_rows_layout.addWidget(row_widget)
 
         self._refresh_preview()
-        QTimer.singleShot(0, self._notify_expand_card)
+        QTimer.singleShot(0, self, self._notify_expand_card)
 
         if target_row_index is not None:
-            QTimer.singleShot(0, lambda index=target_row_index: self._scroll_to_row(index))
+            QTimer.singleShot(0, self, lambda index=target_row_index: self._scroll_to_row(index))
 
         if emit:
             self._emit_selected_rows()

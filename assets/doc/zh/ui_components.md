@@ -20,7 +20,7 @@
 - `app/setting_interface.py`：游戏、模拟器、定时执行、个性化、更新、日志和关于设置。
 - `app/team_setting_card.py`：镜牢队伍、罪人选择、体系、商店策略、星光加成和统计信息。
 - `app/tools_interface.py`：自动战斗、自动换饼、截图等小工具入口。
-- UI 服务层：`cfg` 配置读写、`mediator` 跨页面信号、`LanguageManager` 运行时翻译、`app/common/theme.py` 主题配色表、`app/common/ui_config.py` 遗留主题 QSS，以及日志分发、Windows Toast、全局快捷键等桌面交互。
+- UI 服务层：`cfg` 配置读写、`app/common/bindings.py` 配置双向绑定（如 `bind_switch`）、`mediator` 跨页面信号、`LanguageManager` 运行时翻译、`app/common/theme.py` 主题配色表、`app/common/ui_config.py` 遗留主题 QSS，以及日志分发、Windows Toast、全局快捷键等桌面交互。
 
 ## 主题配色表（`app/common/theme.py`）
 
@@ -87,11 +87,11 @@
 - **即时文案与 `retranslateUi()`**：直接写 `QCoreApplication.translate("FixedContext", "原文")`。context 和原文都必须是字符串字面量，否则 `pyside6-lupdate` 会漏提；不要自定义 `tr()` wrapper，也不要写 `tr(QT_TRANSLATE_NOOP(...))`。
 - **复数与插值**：复数用 `self.tr("%n 次", "", n)` 或 4 参 `QCoreApplication.translate("FixedContext", "%n 次", "", n)`（保留第 3 参 `disambiguation`）；带变量时先翻译再 `.format()`，不用 f-string。
 - **避免错误用法**：不要覆写 `tr()`（会破坏复数和 MRO context 查找）；不要对外部对象写 `self._window.tr(...)`（`pyside6-lupdate` 会把 `self._window` 当作 context）。
-- **语言切换触发**：新控件覆写 `changeEvent()`，监听 `QEvent.Type.LanguageChange` 调用 `self.retranslateUi()`（并在构造或填数据时先调一次），不再向 `LanguageManager` 注册，也不由父控件手动递归调用；每个控件只保留单一触发源。老控件继续由 `LanguageManager` 驱动，平滑共存（参考 `app/widget/setting_nav.py`）。
+- **语言切换触发**：新控件覆写 `changeEvent()`，监听 `QEvent.Type.LanguageChange` 调用 `self.retranslateUi()`（并在构造或填数据时先调一次），不再向 `LanguageManager` 注册，也不由父控件手动递归调用；每个控件只保留单一触发源。老控件继续由 `LanguageManager` 驱动，平滑共存（`changeEvent` 结构可参考 `app/widget/setting_nav.py`，其间距数值为历史写法）。
 - **可复用控件**：新控件由调用方翻译后传入文本（如 `set_text()`）；现有 `Base*`、`LabelWith*`、`SettingCard` 保持原类名与接口，避免破坏 `i18n/myapp_en.ts` 中已有的 context。
 
 ## CI 规范检查与历史白名单
 
-- `tests/test_ui_conventions.py`（随 `uv run pytest -ra` 执行）校验主题配色表、i18n 写法、`pyproject.toml` 登记同步、`i18n/myapp_en.ts` 完整性以及 `ui_config.py` 样式冻结。
+- `tests/test_ui_conventions.py`（随 `uv run pytest -ra` 执行）校验主题配色表、i18n 写法（含禁止覆写 `tr()`）、`pyproject.toml` 登记同步、`i18n/myapp_en.ts` 与 `lupdate` 同步及占位符一致性，以及 `ui_config.py` 样式冻结。
 - `scripts/check_ruff.py`（随 CI `Run ruff` 执行）校验全仓 `ruff` 规范。
 - 尚未重构的历史文件暂时列在两处文件的只减不增白名单中；后续重构清理完任意老文件后，需将其从白名单中移除（CI 也会在检测到白名单项已干净时提醒删除）。

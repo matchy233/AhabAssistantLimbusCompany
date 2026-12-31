@@ -2463,8 +2463,8 @@ Use the default values and continue?</translation>
     </message>
     <message>
         <location filename="../app/page_card.py" line="741"/>
-        <source>创建队伍时出错：{str(e)}</source>
-        <translation>Error creating team: {str(e)}</translation>
+        <source>创建队伍时出错：{error}</source>
+        <translation>Error creating team: {error}</translation>
     </message>
     <message>
         <location filename="../app/page_card.py" line="824"/>

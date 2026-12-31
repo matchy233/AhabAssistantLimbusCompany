@@ -1,12 +1,16 @@
 import ast
+import importlib.util
 import re
 import shutil
+import string
 import subprocess
 import sys
 import tomllib
 import xml.etree.ElementTree as ET
 from functools import lru_cache
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 COLOR_LITERAL_RE = re.compile(r"(#[0-9a-fA-F]{3,8}\b|rgba?\s*\(\s*\d)")
@@ -38,11 +42,7 @@ LEGACY_QT_TRANSLATE_NOOP_MISUSE_FILES = frozenset(
     }
 )
 
-LEGACY_DYNAMIC_I18N_FILES = frozenset(
-    {
-        "app/page_card.py",
-    }
-)
+LEGACY_DYNAMIC_I18N_FILES: frozenset[str] = frozenset()
 
 LEGACY_UI_CONFIG_QSS_FUNCS = frozenset(
     {
@@ -135,7 +135,9 @@ def _string_has_color(node: ast.AST) -> bool:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return bool(COLOR_LITERAL_RE.search(node.value))
     if isinstance(node, ast.JoinedStr):
-        text = "".join(part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str))
+        text = "".join(
+            part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)
+        )
         return bool(COLOR_LITERAL_RE.search(text))
     return False
 
@@ -263,6 +265,7 @@ def test_pyproject_lupdate_files_in_sync() -> None:
 
     missing_on_disk = sorted(rel for rel in registered if not (ROOT / rel).exists())
     assert not missing_on_disk, f"pyproject.toml [tool.pyside6-project].files 包含不存在的路径: {missing_on_disk}"
+    assert "i18n/myapp_en.ts" in registered, "pyproject.toml [tool.pyside6-project].files 缺少 i18n/myapp_en.ts"
 
     extractable: set[str] = set()
     for rel, tree in _parsed_sources():
@@ -286,6 +289,55 @@ def test_pyproject_lupdate_files_in_sync() -> None:
     assert not unregistered, f"包含可提取翻译文案但未在 pyproject.toml 登记的文件: {unregistered}"
 
 
+def _find_qt_tool(name: str) -> str:
+    found = shutil.which(name)
+    if found is not None:
+        return found
+    suffix = ".exe" if sys.platform == "win32" else ""
+    candidate = Path(sys.executable).with_name(f"{name}{suffix}")
+    assert candidate.exists(), f"未找到 {name}: {candidate}"
+    return str(candidate)
+
+
+def _format_fields(text: str) -> list[tuple[str, str | None, str | None]]:
+    cleaned = re.sub(r"\\[a-zA-Z]+\{[^{}]*\}", "", text)
+    return [
+        (field_name, format_spec, conversion)
+        for _, field_name, format_spec, conversion in string.Formatter().parse(cleaned)
+        if field_name is not None
+    ]
+
+
+def _ts_message_states(ts_path: Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    root = ET.parse(ts_path).getroot()
+    active: set[tuple[str, str]] = set()
+    vanished: set[tuple[str, str]] = set()
+    for ctx in root.findall("context"):
+        ctx_name = ctx.findtext("name", default="")
+        for msg in ctx.findall("message"):
+            key = (ctx_name, msg.findtext("source", default=""))
+            tr = msg.find("translation")
+            tr_type = tr.attrib.get("type") if tr is not None else None
+            if tr_type in {"vanished", "obsolete"}:
+                vanished.add(key)
+            else:
+                active.add(key)
+    return active, vanished
+
+
+def test_no_tr_method_overrides_in_app() -> None:
+    overrides: list[str] = []
+    for rel, tree in _parsed_sources():
+        if not rel.startswith("app/"):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef) and item.name == "tr":
+                        overrides.append(f"{rel}:{item.lineno}:{node.name}.tr")
+    assert not overrides, f"禁止覆写 QObject.tr()（会破坏复数与上下文查找）: {overrides}"
+
+
 def test_myapp_en_ts_has_no_unfinished_entries() -> None:
     ts_root = ET.parse(ROOT / "i18n" / "myapp_en.ts").getroot()
     unfinished = [
@@ -296,22 +348,107 @@ def test_myapp_en_ts_has_no_unfinished_entries() -> None:
     assert not unfinished, f"i18n/myapp_en.ts 存在未完成翻译 (type='unfinished'): {unfinished[:10]}"
 
 
-def test_myapp_en_ts_compiles_with_lrelease(tmp_path: Path) -> None:
-    lrelease = shutil.which("pyside6-lrelease")
-    if lrelease is None:
-        candidate = Path(sys.executable).with_name("pyside6-lrelease.exe" if sys.platform == "win32" else "pyside6-lrelease")
-        lrelease = str(candidate)
-    assert Path(lrelease).exists(), f"未找到 pyside6-lrelease: {lrelease}"
+def test_myapp_en_ts_placeholders_match_source() -> None:
+    ts_root = ET.parse(ROOT / "i18n" / "myapp_en.ts").getroot()
+    mismatches: list[str] = []
+    for ctx in ts_root.findall("context"):
+        ctx_name = ctx.findtext("name", default="")
+        for msg in ctx.findall("message"):
+            tr = msg.find("translation")
+            if tr is None or tr.attrib.get("type") in {"vanished", "obsolete"}:
+                continue
+            source = msg.findtext("source", default="")
+            src_fields = sorted(_format_fields(source))
+            variants = (
+                [nf.text or "" for nf in tr.findall("numerusform")]
+                if msg.attrib.get("numerus") == "yes"
+                else [tr.text or ""]
+            )
+            for variant in variants:
+                try:
+                    tr_fields = sorted(_format_fields(variant))
+                except ValueError as exc:
+                    mismatches.append(f"{ctx_name}: invalid format syntax in {variant!r} ({exc})")
+                    continue
+                if tr_fields != src_fields:
+                    mismatches.append(f"{ctx_name}: {source!r} -> {variant!r} ({src_fields} != {tr_fields})")
+    assert not mismatches, "i18n/myapp_en.ts 占位符与原文不一致:\n" + "\n".join(mismatches[:10])
 
-    out_qm = tmp_path / "myapp_en.qm"
+
+def test_myapp_en_ts_in_sync_with_lupdate(tmp_path: Path) -> None:
+    lupdate = _find_qt_tool("pyside6-lupdate")
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    py_files = [str(ROOT / rel) for rel in pyproject["tool"]["pyside6-project"]["files"] if rel.endswith(".py")]
+
+    committed_ts = ROOT / "i18n" / "myapp_en.ts"
+    before_active, before_vanished = _ts_message_states(committed_ts)
+    temp_ts = tmp_path / "myapp_en.ts"
+    shutil.copy2(committed_ts, temp_ts)
+
     proc = subprocess.run(
-        [lrelease, str(ROOT / "i18n" / "myapp_en.ts"), "-qm", str(out_qm)],
+        [lupdate, *py_files, "-ts", str(temp_ts)],
+        cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
-    assert proc.returncode == 0, f"pyside6-lrelease 编译失败:\n{proc.stdout}\n{proc.stderr}"
-    assert out_qm.exists() and out_qm.stat().st_size > 0
+    assert proc.returncode == 0, f"pyside6-lupdate 执行失败:\n{proc.stdout}\n{proc.stderr}"
+
+    after_active, after_vanished = _ts_message_states(temp_ts)
+    missing_from_ts = sorted(after_active - before_active)
+    newly_vanished = sorted(after_vanished - before_vanished)
+    assert not missing_from_ts, f"存在未同步到 i18n/myapp_en.ts 的可翻译文案: {missing_from_ts[:10]}"
+    assert not newly_vanished, (
+        f"以下 i18n/myapp_en.ts 词条已失效 (vanished)，请同步清理或检查上下文: {newly_vanished[:10]}"
+    )
+
+
+def test_myapp_en_ts_compiles_and_resolves_english_ui(tmp_path: Path, qapp) -> None:
+    from PySide6.QtCore import QCoreApplication, QTranslator
+
+    from app.base_tools import NormalTextButton
+    from app.farming_interface import FarmingInterfaceLeft
+    from app.page_card import PageMirror
+
+    spec = importlib.util.spec_from_file_location(
+        "translation_files_compile", ROOT / "scripts" / "translation_files_compile.py"
+    )
+    assert spec is not None and spec.loader is not None
+    compile_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compile_mod)
+
+    out_dir = tmp_path / "compiled"
+    generated = compile_mod.compile_translations(ROOT / "i18n", output_dir=out_dir)
+    qm_path = out_dir / "myapp_en.qm"
+    assert qm_path in generated and qm_path.stat().st_size > 0
+
+    broken_dir = tmp_path / "broken"
+    broken_dir.mkdir()
+    (broken_dir / "bad.ts").write_text("<TS><broken", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        compile_mod.compile_translations(broken_dir, output_dir=tmp_path / "broken_out")
+    assert not (tmp_path / "broken_out" / "bad.qm").exists()
+
+    translator = QTranslator()
+    assert translator.load(str(qm_path))
+    qapp.installTranslator(translator)
+    try:
+        assert (
+            PageMirror.tr("已成功从文件创建队伍 {team_num}").format(team_num=3) == "Team 3 was created from the file."
+        )
+        assert PageMirror.tr("创建队伍时出错：{error}").format(error="disk full") == "Error creating team: disk full"
+        assert FarmingInterfaceLeft.tr("继续") == "Continue"
+        pause_btn = NormalTextButton("暂停", "pause_resume", 0)
+        try:
+            pause_btn.retranslateUi()
+            assert pause_btn.get_text() == "Pause"
+            assert QCoreApplication.translate("NormalTextButton", "暂停") == "Pause"
+        finally:
+            pause_btn.deleteLater()
+    finally:
+        qapp.removeTranslator(translator)
 
 
 def test_theme_module_has_no_app_imports() -> None:
@@ -322,11 +459,7 @@ def test_theme_module_has_no_app_imports() -> None:
 
 def test_ui_config_does_not_add_new_qss_helpers() -> None:
     ui_tree = ast.parse((ROOT / "app" / "common" / "ui_config.py").read_text(encoding="utf-8"))
-    qss_funcs = {
-        node.name
-        for node in ui_tree.body
-        if isinstance(node, ast.FunctionDef) and node.name.endswith("_qss")
-    }
+    qss_funcs = {node.name for node in ui_tree.body if isinstance(node, ast.FunctionDef) and node.name.endswith("_qss")}
     style_consts = {
         target.id
         for node in ui_tree.body
@@ -344,3 +477,40 @@ def test_ui_config_does_not_add_new_qss_helpers() -> None:
         LEGACY_UI_CONFIG_STYLE_CONSTS,
         rule="禁止再向 app/common/ui_config.py 新增 *_STYLES / *_QSS 常量（新控件样式请放在控件自身）",
     )
+
+
+def test_tracked_markdown_relative_links_resolve() -> None:
+    doc_paths = [
+        *sorted((ROOT / "docs" / "dev").glob("*.md")),
+        ROOT / "README.md",
+        ROOT / "assets" / "doc" / "en" / "README_EN.md",
+        ROOT / "assets" / "doc" / "zh" / "ui_components.md",
+        ROOT / "assets" / "doc" / "zh" / "develop_guide.md",
+        ROOT / "assets" / "doc" / "zh" / "build_guide.md",
+        ROOT / "assets" / "doc" / "zh" / "image_recognition.md",
+        ROOT / "assets" / "doc" / "zh" / "translateGuide.md",
+        ROOT / "assets" / "doc" / "zh" / "镜牢寻路数据格式.md",
+        ROOT / "assets" / "doc" / "en" / "build_guide_EN.md",
+        ROOT / "assets" / "doc" / "en" / "translateGuide.md",
+    ]
+    link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+    fence_re = re.compile(r"^\s*(`{3,}|~{3,})")
+    broken: list[str] = []
+    for md_path in doc_paths:
+        rel = md_path.relative_to(ROOT).as_posix()
+        in_fence = False
+        for lineno, line in enumerate(md_path.read_text(encoding="utf-8").splitlines(), start=1):
+            if fence_re.match(line):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            cleaned = re.sub(r"`[^`]*`", "", line)
+            for raw_target in link_re.findall(cleaned):
+                target = raw_target.strip().strip("<>").split()[0].split("#", 1)[0].split("?", 1)[0]
+                if not target or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                    continue
+                resolved = (ROOT / target.lstrip("/")) if target.startswith("/") else (md_path.parent / target)
+                if not resolved.exists():
+                    broken.append(f"{rel}:{lineno}: {raw_target}")
+    assert not broken, "以下文档存在失效的相对路径链接:\n" + "\n".join(broken)

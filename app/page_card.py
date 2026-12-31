@@ -113,10 +113,6 @@ class PageCard(QFrame):
         self.pivot.setItemText("general", QCoreApplication.translate("PageCard", "常规设置"))
         self.pivot.setItemText("advanced", QCoreApplication.translate("PageCard", "高级设置"))
 
-    @classmethod
-    def tr(cls, text):
-        return QCoreApplication.translate(cls.__name__, text)
-
 
 class PageSetWindows(PageCard):
     def __init__(self, parent=None):
@@ -702,7 +698,9 @@ class PageMirror(PageCard):
             missing_text = "\n- ".join(missing_fields)
             w = MessageBox(
                 self.tr("缺少字段"),
-                self.tr(f"配置文件中缺少以下字段：\n- {missing_text}\n\n将使用默认值填充这些字段。是否继续？"),
+                self.tr("配置文件中缺少以下字段：\n- {missing_text}\n\n将使用默认值填充这些字段。是否继续？").format(
+                    missing_text=missing_text
+                ),
                 self,
             )
             w.yesButton.setText(self.tr("继续"))
@@ -739,7 +737,7 @@ class PageMirror(PageCard):
 
             InfoBar.success(
                 title=self.tr("导入成功"),
-                content=self.tr(f"已成功从文件创建队伍 {team_num}"),
+                content=self.tr("已成功从文件创建队伍 {team_num}").format(team_num=team_num),
                 orient=Qt.Horizontal,
                 isClosable=True,
                 position=InfoBarPosition.TOP,
@@ -748,7 +746,7 @@ class PageMirror(PageCard):
             )
         except Exception as e:
             log.error(f"Failed to create team from file: {e}")
-            MessageBox(self.tr("创建失败"), self.tr(f"创建队伍时出错：{str(e)}"), self).exec()
+            MessageBox(self.tr("创建失败"), self.tr("创建队伍时出错：{error}").format(error=e), self).exec()
 
     def remove_team_card(self, target: str):
         try:

@@ -1,7 +1,18 @@
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout
 
-from app.common.theme import AccentTone, FontSize, Radius, Spacing, accent_tone, render_qss, render_qss_pair
+from app.common.theme import (
+    AccentTone,
+    FontSize,
+    Radius,
+    Spacing,
+    accent_tone,
+    on_accent,
+    qss_color,
+    render_qss,
+    render_qss_pair,
+    theme_palette,
+)
 
 
 def test_render_qss_fills_geometry_tokens_in_px() -> None:
@@ -58,3 +69,20 @@ def test_accent_tone_blends_toward_white_monotonically() -> None:
     assert full.red() < soft.red() < pale.red()
     assert full.green() < soft.green() < pale.green()
     assert full.blue() < soft.blue() < pale.blue()
+
+
+def test_theme_palette_returns_isolated_qcolors() -> None:
+    first = theme_palette(is_dark=False)
+    original_alpha = first.text_primary.alpha()
+    first.text_primary.setAlpha(10)
+    assert theme_palette(is_dark=False).text_primary.alpha() == original_alpha
+
+
+def test_on_accent_picks_higher_contrast_foreground() -> None:
+    assert on_accent(QColor("#ffd400")).name() == "#000000"
+    assert on_accent(QColor("#1a237e")).name() == "#ffffff"
+
+
+def test_qss_color_formats_opaque_and_translucent() -> None:
+    assert qss_color(QColor(0x12, 0x34, 0x56, 255)) == "#123456"
+    assert qss_color(QColor(0x12, 0x34, 0x56, 0x80)) == "#80123456"

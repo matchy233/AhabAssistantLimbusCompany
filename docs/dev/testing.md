@@ -31,11 +31,11 @@ uv run --frozen python scripts/check_ruff.py
 uv run --frozen pytest -ra
 ```
 
-无桌面显示环境下运行涉及 Qt 控件的测试时，先设 `$env:QT_QPA_PLATFORM = "offscreen"`。检查改动文件格式时运行 `uv run --frozen ruff format --check <paths>`。
+无桌面显示环境下运行涉及 Qt 控件的测试时，先设 `$env:QT_QPA_PLATFORM = "offscreen"`。本地检查改动文件格式时可额外运行 `uv run --frozen ruff format --check <paths>`（CI 目前运行 `check_ruff.py` 与 `pytest`）。
 
 遵守以下四项仓库约束：
 
 - **白名单只减不增。** `scripts/check_ruff.py` 与 `tests/test_ui_conventions.py` 维护历史白名单。清理或移走白名单内的历史文件后，必须删除对应条目，否则 CI 会失败。不得往白名单追加新改动引入的违规项。
 - **工作目录隔离。** 涉及读写配置或日志的测试必须把工作目录切到 `tmp_path`，禁止直接以仓库根目录运行而污染 `./config.yaml` 与 `./logs/debugLog.log`。
 - **Windows 跨盘符路径。** GitHub Actions Windows runner 将代码检出在 `D:` 盘，而 `tmp_path` 位于 `C:` 盘。任何计算相对路径的代码必须容错 `os.path.relpath` 抛出的 `ValueError`。
-- **翻译校验与编译。** `pyside6-project lupdate` 会按修改时间跳过较新的 `i18n/myapp_en.ts`。强制全量核对时直接运行 `pyside6-lupdate` 或按 [开发指南](../../assets/doc/zh/develop_guide.md) 执行脚本，核对后用 `git checkout -- i18n/myapp_en.ts` 还原。断言英文界面文案前，先运行 `uv run --frozen python scripts/translation_files_compile.py` 生成被忽略的 `i18n/*.qm`。
+- **翻译校验与编译。** `tests/test_ui_conventions.py` 会在临时副本上运行 `pyside6-lupdate` 自动校验 `i18n/myapp_en.ts` 同步与占位符一致性。手动提取时注意 `pyside6-project lupdate` 会按修改时间跳过较新的 `i18n/myapp_en.ts`，需要强制全量提取时请按 [开发指南](../../assets/doc/zh/develop_guide.md) 直接运行 `pyside6-lupdate`。本地运行应用验证英文界面前，先运行 `uv run --frozen python scripts/translation_files_compile.py` 生成被忽略的 `i18n/*.qm`。

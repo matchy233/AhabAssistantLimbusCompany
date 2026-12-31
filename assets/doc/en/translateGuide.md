@@ -35,7 +35,7 @@ To verify translation results:
 1. `Fork` this repository.  
 2. Locate `i18n\myapp_en.ts` in the repository. Rename it to `myapp_yourLanguageCode.ts` (e.g., `zh_TW`), following international naming conventions.  
 3. Open the file in `Qt Linguist` and translate each entry. Since the source text is in Chinese, refer to the English translation if needed.  
-4. Upload the translated `.ts` file and initiate a Pull Request.  
+4. If you are adding a brand-new language code beyond the currently registered `zh_cn` and `en`, also register it in `app/language_manager.py` (`SUPPORTED_LANG_CODE`) and settings before opening a Pull Request with your `.ts` file.  
 
 ### Special Notes  
 - Preserve text enclosed in `{}` exactly (these are variable placeholders).  
@@ -48,7 +48,7 @@ This section requires two tools: a screenshot tool and an image editor. Use tool
 
 ### Steps  
 1. `Fork` the repository.  
-2. Take in-game screenshots matching the structure of images in `assets\images\zh_cn`.  
+2. Take in-game screenshots matching the structure of images under `assets/images/default/zh_cn` (and `assets/images/dark/zh_cn` for dark theme; language-agnostic images live under `share`).  
 3. Use an image editor to **paint non-target areas black (RGB: 0,0,0 / #000000)**.  
 4. Save images with identical filenames.  
 5. Submit the images to the repository and initiate a Pull Request.  

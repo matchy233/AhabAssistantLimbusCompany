@@ -1,7 +1,7 @@
 import sys
 from typing import Callable
 
-from PySide6.QtCore import QT_TRANSLATE_NOOP, Qt
+from PySide6.QtCore import QT_TRANSLATE_NOOP, QCoreApplication, Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -802,7 +802,9 @@ class FarmingInterfaceLeft(QWidget):
             paused = auto.check_pause()
         except Exception as e:
             log.debug(f"同步暂停状态失败: {e}")
-        self.pause_resume_button.set_text(self.tr("继续" if paused else "暂停"))
+        self.pause_resume_button.set_text(
+            self.tr("继续") if paused else QCoreApplication.translate("NormalTextButton", "暂停")
+        )
         self.pause_resume_button.setVisible(True)
 
     def reset_pause_resume_button(self):
@@ -836,6 +838,7 @@ class FarmingInterfaceLeft(QWidget):
         self.after_completion_selector.retranslateUi()
         self.select_all.retranslateUi()
         self.clear_all.retranslateUi()
+        self.pause_resume_button.retranslateUi()
         self.sync_pause_resume_button()
 
 

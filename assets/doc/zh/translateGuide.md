@@ -32,7 +32,7 @@
 1. 先对本仓库进行 `fork` 操作
 2. 找到仓库内名为 `i18n\myapp_en.ts` 的文件, 建议将它的名称更改为 `myapp_yourLanguageCode.ts` , `LanguageCode` 的命名需要遵守国际命名规则, 例如 `zh_TW`
 3. 使用 `Qt Linguist` 打开该文件, 对每个词条进行重翻译, 由于原文是中文, 如果您不是很理解可以参考一下英文翻译
-4. 将翻译完毕的 `.ts` 文件上传至仓库, 并发起 Pull request
+4. 若要新增程序尚未支持的语言代码（当前 `app/language_manager.py` 的 `SUPPORTED_LANG_CODE` 仅注册了 `zh_cn` 与 `en`），需同时在该文件及设置页登记新语言代码，再将 `.ts` 文件与改动一起发起 Pull request
 ### 特别说明
 - 在翻译时如遇到被 `{}` 包含在内的文本请原封不动地保留文本及 `{}` , 这是变量的位置
 - 直接使用编辑器翻译的只需要, 也只能更改被囊括在 `<translation>翻译文本</translation>` 内的字符
@@ -44,7 +44,7 @@
 
 ### 步骤
 1. 依旧是先 `fork` 仓库
-2. 根据 `assets\images\zh_cn` 文件夹内的图片和文件结构在游戏内截图
+2. 根据 `assets/images/default/zh_cn`（以及深色主题 `assets/images/dark/zh_cn`，通用图片位于 `share`）文件夹内的图片和文件结构在游戏内截图
 3. 截图后使用修图工具把目标位置以外的像素涂黑 **(RGB: 0,0,0 / #000)**
 4. 保存图片, 并注意名称一致
 5. 将图片提交至仓库后, 发起 Pull request
