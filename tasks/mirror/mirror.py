@@ -46,9 +46,10 @@ def to_log_with_time(msg, elapsed_time):
 
 
 class Mirror:
-    def __init__(self, team_setting: TeamSetting, team_num: int):
+    def __init__(self, team_setting: TeamSetting, team_num: int, hard_mode: bool | None = None):
         team_setting = team_setting.model_copy(deep=True)  # 避免修改原始配置
         self.logger = log
+        self.team_setting = team_setting
         self.team_order = team_num
         self.sinner_team = team_setting.sinner_order  # 选择的罪人序列
         self.team_number = team_setting.team_number  # 选择的编队名
@@ -84,12 +85,12 @@ class Mirror:
         )
         self.solo_formation_attempts = 0
 
-        self.start_time = time.time()
         self.first_battle = True  # 判断是否首次进入战斗，如果是则重新配队
-        self.hard_mode = cfg.hard_mirror
+        self.hard_mode = cfg.should_run_hard_mirror() if hard_mode is None else hard_mode
         self.hard_reward_eligible = self.hard_mode  # 第一层是否以困难模式进行
         self.use_custom_theme_pack_weight = team_setting.use_custom_theme_pack_weight  # 是否启用自定义主题包权重
         # 统计时间
+        self.run_start_time = 0.0
         self.find_road_total_time = 0
         self.battle_total_time = 0
         self.shop_total_time = 0
@@ -229,7 +230,7 @@ class Mirror:
 
     def run(self):
         # 本次运行的开始时间
-        run_start_time = time.time()
+        self.run_start_time = time.time()
 
         if auto.click_element("home/drive_assets.png") or auto.find_element("home/window_assets.png"):
             sleep(0.5)
@@ -327,7 +328,7 @@ class Mirror:
 
             # 中途启动时从脚本启动时刻计时；准备页面会清除此记录，等卡包页开始完整计时。
             if self.current_floor_start_time is None and not preparing:
-                self.current_floor_start_time = run_start_time
+                self.current_floor_start_time = self.run_start_time
 
             # 遇到选择增益事件（少见）
             if auto.click_element("mirror/road_in_mir/event_effect_button.png", threshold=0.75):
@@ -739,63 +740,13 @@ class Mirror:
             return False
         # 计时结束
         end_time = time.time()
-        elapsed_time = end_time - run_start_time
+        elapsed_time = end_time - self.run_start_time
 
-        if self.theme_pack_timing_start_count == 5:  # 五层都从卡包页开始计时，才更新完整一轮的耗时历史。
-            team = cfg.config.teams.get(f"{self.team_order}")
-            if team:
-                team_history = {
-                    "total_mirror_time_hard": team.total_mirror_time_hard,
-                    "mirror_hard_count": team.mirror_hard_count,
-                    "total_mirror_time_normal": team.total_mirror_time_normal,
-                    "mirror_normal_count": team.mirror_normal_count,
-                }
-            else:
-                team_history = {}
-
-            def calculate_time(time_list, elapsed_time, count):
-                """计算新的平均时间"""
-                total_avr = time_list[0] if len(time_list) > 0 else 0
-                last_five = time_list[1] if len(time_list) > 1 else 0
-                last_ten = time_list[2] if len(time_list) > 2 else 0
-
-                total_time = total_avr * count + elapsed_time
-                total_five = last_five * min(count, 4) + elapsed_time
-                total_ten = last_ten * min(count, 9) + elapsed_time
-
-                total_avr = total_time / (count + 1)
-                last_five = total_five / min(count + 1, 5)
-                last_ten = total_ten / min(count + 1, 10)
-                return [total_avr, last_five, last_ten]
-
-            if self.hard_reward_eligible:
-                team_total_battle_time_hard = team_history.get("total_mirror_time_hard", [0.0, 0.0, 0.0])
-                team_total_battle_count = team_history.get("mirror_hard_count", 0)
-                team_history["total_mirror_time_hard"] = calculate_time(
-                    team_total_battle_time_hard, elapsed_time, team_total_battle_count
-                )
-                team_total_battle_count += 1
-                team_history["mirror_hard_count"] = team_total_battle_count
-            else:
-                team_total_battle_time_normal = team_history.get("total_mirror_time_normal", [0.0, 0.0, 0.0])
-                team_total_battle_count = team_history.get("mirror_normal_count", 0)
-                team_history["total_mirror_time_normal"] = calculate_time(
-                    team_total_battle_time_normal, elapsed_time, team_total_battle_count
-                )
-                team_total_battle_count += 1
-                team_history["mirror_normal_count"] = team_total_battle_count
-            if team:
-                team.total_mirror_time_hard = team_history.get("total_mirror_time_hard", [0.0, 0.0, 0.0])
-                team.mirror_hard_count = team_history.get("mirror_hard_count", 0)
-                team.total_mirror_time_normal = team_history.get("total_mirror_time_normal", [0.0, 0.0, 0.0])
-                team.mirror_normal_count = team_history.get("mirror_normal_count", 0)
-            else:
-                log.warning(f"无法找到编队{self.team_number}的历史记录，无法更新数据")
-            log.debug(team_history)
+        self._record_run("completed", elapsed_time if self.theme_pack_timing_start_count == 5 else None)
 
         # 从领奖页中途启动时，同样输出启动后这一段不完整的耗时。
         if self.current_floor_start_time is None:
-            self.current_floor_start_time = run_start_time
+            self.current_floor_start_time = self.run_start_time
         self._log_floor_time(end_time, self.floor)
 
         # 输出战斗总时间
@@ -1261,6 +1212,16 @@ class Mirror:
             if retry() is False:
                 return False
 
+    def _record_run(self, result, elapsed):
+        cfg.mirror_runs.record_run(
+            team_id=self.team_setting.id,
+            team_name=self.team_setting.remark_name or f"编队{self.team_order}",
+            hard=self.hard_reward_eligible,
+            result=result,
+            elapsed=elapsed,
+            app_version=cfg.version,
+        )
+
     def re_start(self):
         while True:
             # 自动截图
@@ -1279,11 +1240,11 @@ class Mirror:
             time.sleep(1)
             if retry() is False:
                 return False
-        # TODO耗时
-        msg = f"满 身 疮 痍 ！ 重 开 ！此次战败耗时{time.time() - self.start_time}"
-        log.info(msg)
+        elapsed = time.time() - self.run_start_time
+        self._record_run("defeated", elapsed)
+        log.info(f"满 身 疮 痍 ！ 重 开 ！此次战败耗时{elapsed}")
         self.first_battle = True
-        self.start_time = time.time()
+        self.run_start_time = time.time()
         self.solo_formation_attempts = 0
         if self.defense_for_solo:
             # re_start 会复用当前 Mirror，新的镜牢需要重新献祭，不能沿用已耗尽的回合数。

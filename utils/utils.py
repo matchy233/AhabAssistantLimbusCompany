@@ -2,7 +2,7 @@ import base64
 import os
 import subprocess
 import tempfile
-from datetime import datetime, time, timedelta
+from datetime import datetime
 from time import sleep
 from zoneinfo import ZoneInfo  # Python 3.9+ 内置模块
 
@@ -28,26 +28,6 @@ def get_day_of_week():
         day -= 1
 
     return day
-
-
-def check_hard_mirror_time():
-    seoul_tz = ZoneInfo("Asia/Seoul")
-    last_time = datetime.fromtimestamp(cfg.last_auto_change, seoul_tz)
-    now_time = datetime.now(seoul_tz)
-
-    if last_time >= now_time:
-        return False  # 原始时间不应晚于当前时间
-
-    # 查找当前或下一个首尔时间周四 05:00
-    weekday = last_time.weekday()  # 0=周一，3=周四
-    days_to_thursday = (3 - weekday) % 7
-    candidate_date = last_time.date() + timedelta(days=days_to_thursday)
-    candidate = datetime.combine(candidate_date, time(5, 0), tzinfo=seoul_tz)
-
-    if candidate <= last_time:
-        candidate += timedelta(days=7)
-
-    return last_time < candidate <= now_time
 
 
 def calculate_the_teams():
@@ -110,23 +90,6 @@ def find_skill3(background, known_rgb, threshold=40, min_pixels=10):
         merged.append(np.mean([current] + group, axis=0))
 
     return merged
-
-
-def check_teams_order(lst):
-    # 收集所有非零元素的（值，原始索引）对
-    non_zero = [(val, idx) for idx, val in enumerate(lst) if val > 0]
-    # 按值降序排序，值相同时按原始索引升序排序
-    sorted_non_zero = sorted(non_zero, key=lambda x: (-x[0], x[1]))
-    # 初始化结果列表为全0
-    result = [0] * len(lst)
-    # 非零元素的数量
-    n = len(sorted_non_zero)
-    # 为每个非零元素分配对应的递增值
-    for i in range(n):
-        val, original_idx = sorted_non_zero[i]
-        # 最大的元素对应n，次大的对应n-1，依此类推
-        result[original_idx] = n - i
-    return result
 
 
 def encrypt_string(text: str, entropy: bytes = b"AALC") -> str:

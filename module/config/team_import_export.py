@@ -33,17 +33,7 @@ def export_team_settings(team_num: int, file_path: str) -> bool:
             return False
 
         yaml = YAML()
-        export_data = team_setting.model_dump()
-
-        # 从导出中排除统计字段；team_number 表示游戏内编队编号，需要保留。
-        stats_fields = [
-            "total_mirror_time_hard",
-            "mirror_hard_count",
-            "total_mirror_time_normal",
-            "mirror_normal_count",
-        ]
-        for field in stats_fields:
-            export_data.pop(field, None)
+        export_data = team_setting.model_dump(exclude={"id"})
 
         theme_pack_weight_path = theme_list.build_team_weight_path(team_num)
         if Path(theme_pack_weight_path).exists():
@@ -83,6 +73,7 @@ def import_team_settings(file_path: str, team_num: int) -> tuple[Optional[TeamSe
         if not data:
             return None, None, ["文件为空"]
 
+        data.pop("id", None)
         theme_pack_weight = data.pop("custom_theme_pack_weight", None)
 
         try:
@@ -104,7 +95,7 @@ def import_team_settings(file_path: str, team_num: int) -> tuple[Optional[TeamSe
 
 def apply_team_settings(team_num: int, team_setting: TeamSetting, theme_pack_weight: Optional[dict]) -> None:
     """应用导入的队伍设置到配置"""
-    cfg.config.teams[str(team_num)] = team_setting
+    cfg.replace_team(team_num, team_setting)
 
     if theme_pack_weight:
         theme_pack_weight_path = Path(theme_list.build_team_weight_path(team_num))
@@ -116,5 +107,4 @@ def apply_team_settings(team_num: int, team_setting: TeamSetting, theme_pack_wei
 
         log.info(f"已创建/更新队伍 {team_num} 的主题包权重文件")
 
-    cfg.save()
     log.info(f"已应用队伍 {team_num} 的设置")

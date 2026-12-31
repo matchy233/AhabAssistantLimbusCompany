@@ -35,6 +35,10 @@ def _on_mirror_progress(finished: int, remaining: int) -> None:
     mediator.mirror_signal.emit(finished, remaining)
 
 
+def _on_teams_order_changed() -> None:
+    mediator.refresh_teams_order.emit()
+
+
 def _on_mirror_finished() -> None:
     mediator.mirror_bar_kill_signal.emit()
 
@@ -59,6 +63,7 @@ def create_ui_task_hooks() -> TaskHooks:
     return TaskHooks(
         on_hdr_warning=_on_hdr_warning,
         on_mirror_progress=_on_mirror_progress,
+        on_teams_order_changed=_on_teams_order_changed,
         on_mirror_finished=_on_mirror_finished,
         on_task_completed=_on_task_completed,
         on_enkephalin_stall=_on_enkephalin_stall,

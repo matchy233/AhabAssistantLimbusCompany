@@ -1,5 +1,4 @@
 import base64
-import datetime
 from typing import Callable, Union
 
 import pyperclip
@@ -70,7 +69,6 @@ from app.base_tools import (
 )
 from app.card.messagebox_custom import (
     BaseInfoBar,
-    MessageBoxDate,
     MessageBoxEdit,
     MessageBoxSpinbox,
 )
@@ -309,7 +307,7 @@ class MirrorTeamCombination(QFrame):
         self.refresh_remark_name()
 
     def copy_team_settings(self):
-        setting = cfg.config.teams[f"{self.team_number}"].model_dump_json()
+        setting = cfg.config.teams[f"{self.team_number}"].model_dump_json(exclude={"id"})
         setting = "||AALC_TEAM_SETTING||" + setting  # 添加标识符
         setting = base64.b64encode(setting.encode("utf-8")).decode("utf-8")
         pyperclip.copy(setting)
@@ -357,6 +355,7 @@ class MirrorTeamCombination(QFrame):
         from module.config import TeamSetting
 
         try:
+            data.pop("id", None)
             team_config = TeamSetting(**data)
         except Exception:
             BaseInfoBar.error(
@@ -370,8 +369,7 @@ class MirrorTeamCombination(QFrame):
             )
             return
 
-        cfg.config.teams[f"{self.team_number}"] = team_config
-        cfg.save()
+        cfg.replace_team(self.team_number, team_config)
         BaseInfoBar.success(
             title=QT_TRANSLATE_NOOP("BaseInfoBar", "已粘贴设置"),
             content="",
@@ -901,29 +899,6 @@ class SwitchSettingCard(SettingCard):
         self.contentLabel.setText(self.tr(self.content))
 
 
-class PushSettingCardDate(BasePushSettingCard):
-    # clicked = pyqtSignal()
-    def __init__(
-        self,
-        text,
-        icon: Union[str, QIcon, FluentIconBase],
-        title,
-        config_name,
-        parent=None,
-    ):
-        self.config_name = config_name
-        self.config_value = datetime.datetime.fromtimestamp(cfg.get_value(config_name))
-        super().__init__(text, icon, title, self.config_value.strftime("%Y-%m-%d %H:%M"), parent)
-        self.button.clicked.connect(self.__onclicked)
-
-    def __onclicked(self):
-        message_box = MessageBoxDate(self.tr(self.title), self.config_value, self.window())
-        if message_box.exec():
-            self.config_value = message_box.getDateTime()
-            cfg.set_value(self.config_name, self.config_value.timestamp())
-            self.contentLabel.setText(self.config_value.strftime("%Y-%m-%d %H:%M"))
-
-
 class PushSettingCardChance(BasePushSettingCard):
     def __init__(
         self,
@@ -933,7 +908,6 @@ class PushSettingCardChance(BasePushSettingCard):
         config_name: str,
         max_value=3,
         content=None,
-        on_confirm: Callable[[int], None] | None = None,
         parent=None,
         min_value=0,
     ):
@@ -941,7 +915,6 @@ class PushSettingCardChance(BasePushSettingCard):
         self.config_name = config_name
         self.min_value = min_value
         self.max_value = max_value
-        self.on_confirm = on_confirm
         self.line_text = LineEdit()
         self.line_text.setAlignment(Qt.AlignCenter)
         self.line_text.setReadOnly(True)
@@ -963,8 +936,6 @@ class PushSettingCardChance(BasePushSettingCard):
             new_value = int(message_box.getValue())
             cfg.set_value(f"{self.config_name}", new_value)
             self.line_text.setText(str(new_value))
-            if self.on_confirm:
-                self.on_confirm(new_value)
 
 
 class PushSettingCardText(BasePushSettingCard):
