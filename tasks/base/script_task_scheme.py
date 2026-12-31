@@ -31,7 +31,7 @@ from tasks.daily.luxcavation import EXP_luxcavation, thread_luxcavation
 from tasks.mirror.mirror import Mirror
 from tasks.teams.team_formation import select_battle_team
 from utils.path_manager import path_manager
-from utils.utils import calculate_the_teams, check_hard_mirror_time, get_day_of_week
+from utils.utils import calculate_the_teams, get_day_of_week
 
 
 @begin_and_finish_time_log(task_name="一次经验本")
@@ -68,17 +68,10 @@ def onetime_thread_process(combat_count: int = 1):
 
 @begin_and_finish_time_log(task_name="一次镜牢")
 # 一次镜牢的过程
-def onetime_mir_process(team_setting: TeamSetting, team_num: int):
-    # 实时检查是否需要切换到困难镜牢
-    if cfg.auto_hard_mirror and check_hard_mirror_time():
-        log.info("检测到新的困牢周期，实时切换困难镜牢，设置困牢次数为3")
-        cfg.set_value("last_auto_change", datetime.now().timestamp())
-        cfg.set_value("hard_mirror", True)
-        cfg.set_value("hard_mirror_chance", 3)
-
+def onetime_mir_process(team_setting: TeamSetting, team_num: int, hard_mode: bool):
     # 进行一次镜牢
     try:
-        mirror_adventure = Mirror(team_setting, team_num)
+        mirror_adventure = Mirror(team_setting, team_num, hard_mode=hard_mode)
         if mirror_adventure.run():
             del mirror_adventure
             mirror_adventure = None
@@ -279,55 +272,26 @@ def Mirror_task(hooks: TaskHooks | None = None):
     mir_times = cfg.set_mirror_count
     if cfg.infinite_dungeons:
         mir_times = 9999
-    if cfg.save_rewards and cfg.hard_mirror:
+    if cfg.save_rewards and cfg.should_run_hard_mirror():
         mir_times = 1
         log.info("启用了保存困牢奖励，将只执行一次困牢，并且不结算")
     finish_times = 0
     if active_hooks.on_mirror_progress is not None:
         active_hooks.on_mirror_progress(0, mir_times)
-    cfg.normalize_and_sync_team_state(persist=False)
-    # 开始执行镜牢任务
     while mir_times > 0:
-        # 检测配置的队伍能否顺利执行
-        useful = False
-        hard = bool(cfg.hard_mirror)
-        teams_be_select = cfg.get_value("teams_be_select")
-        for index in (i for i, t in enumerate(teams_be_select) if t is True):
-            team_setting = cfg.config.teams[f"{index + 1}"]
-            if team_setting.fixed_team_use is False:
-                useful = True
-                break
-            if team_setting.fixed_team_use_select == 1 and hard is False:
-                useful = True
-                break
-            if team_setting.fixed_team_use_select == 0 and hard is True:
-                useful = True
-                break
-        if useful is False:
+        hard = cfg.should_run_hard_mirror()
+        selected = cfg.pick_next_team(hard=hard)
+        if selected is None:
             break
-
-        if not cfg.teams_active_queue:
-            break
-
-        team_num = cfg.teams_active_queue[0]
-        team_setting = cfg.config.teams[f"{team_num}"]
-        # 如果该队伍固定了用途，且用途不符合当前情况，将队首队伍轮转到队尾
-        if team_setting.fixed_team_use:
-            if (team_setting.fixed_team_use_select == 0 and not cfg.hard_mirror) or (
-                team_setting.fixed_team_use_select == 1 and cfg.hard_mirror
-            ):
-                cfg.rotate_team_queue()
-                continue
-        # 执行一次镜牢任务，根据执行结果进行处理
-        mirror_result = onetime_mir_process(team_setting, team_num)
-        if mirror_result:
-            cfg.rotate_team_queue()
+        team_num, team_setting = selected
+        mirror_result = onetime_mir_process(team_setting, team_num, hard_mode=hard)
+        if mirror_result is True:
+            cfg.advance_team_cursor(team_setting.id)
+            if hard and cfg.auto_hard_mirror:
+                cfg.consume_hard_mirror_chance()
+            if active_hooks.on_teams_order_changed is not None:
+                active_hooks.on_teams_order_changed()
             mir_times -= 1
-            if cfg.hard_mirror and cfg.auto_hard_mirror:
-                chance = cfg.hard_mirror_chance - 1
-                cfg.set_value("hard_mirror_chance", chance)
-                if chance == 0:
-                    cfg.set_value("hard_mirror", False)
 
             # 更新进度条
             finish_times += 1

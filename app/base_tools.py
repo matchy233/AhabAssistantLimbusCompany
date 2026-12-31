@@ -166,8 +166,7 @@ class BaseCheckBox(BaseLayout):
                 self.check_box.setChecked(value)
         elif "the_team_" in self.config_name:
             number = int(self.config_name.split("_")[-1])
-            teams_be_select = cfg.get_value("teams_be_select")
-            if number <= len(teams_be_select) and teams_be_select[number - 1] is True:
+            if cfg.is_team_enabled(number):
                 self.check_box.setChecked(True)
         elif self.config_name in all_sinners_name:
             mediator.sinner_be_selected.emit()

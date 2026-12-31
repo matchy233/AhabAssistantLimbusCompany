@@ -1,5 +1,3 @@
-import datetime
-
 from PySide6.QtCore import QT_TRANSLATE_NOOP, QCoreApplication, QPoint, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -32,7 +30,6 @@ from app.base_combination import (
     DailySettingCard,
     HotkeySettingCard,
     PushSettingCardChance,
-    PushSettingCardDate,
     PushSettingCardMirrorchyan,
     PushSettingCardText,
     SwitchSettingCard,
@@ -139,12 +136,6 @@ class SettingInterface(QWidget):
             "auto_hard_mirror",
             parent=self.game_setting_group,
         )
-        self.last_auto_hard_mirror_card = PushSettingCardDate(
-            QT_TRANSLATE_NOOP("PushSettingCardDate", "修改"),
-            FIF.DATE_TIME,
-            QT_TRANSLATE_NOOP("PushSettingCardDate", "上次自动切换困难镜牢的时间戳"),
-            "last_auto_change",
-        )
         self.hard_mirror_chance_card = PushSettingCardChance(
             QT_TRANSLATE_NOOP("PushSettingCardChance", "修改"),
             FIF.UNIT,
@@ -152,7 +143,6 @@ class SettingInterface(QWidget):
             config_name="hard_mirror_chance",
             max_value=3,
             content=QT_TRANSLATE_NOOP("PushSettingCardChance", "第一次运行请手动设定，之后将自动修改"),
-            on_confirm=self._on_hard_mirror_chance_confirm,
         )
         self.win_input_type_card = ComboBoxSettingCard(
             "win_input_type",
@@ -506,26 +496,11 @@ class SettingInterface(QWidget):
         self.hdr_warning_switch.setOnText(QCoreApplication.translate("SwitchSettingCard", "开"))
         self.hdr_warning_switch.setOffText(QCoreApplication.translate("SwitchSettingCard", "关"))
 
-    def _on_hard_mirror_chance_confirm(self, _: int) -> None:
-        """手动调整困难模式次数后，同步刷新自动切换时间戳。
-
-        参数:
-            _: PushSettingCardChance 传入的确认值，此处不需要直接使用。
-        """
-        # 记录当前时间为新的自动切换时间戳。
-        now = datetime.datetime.now()
-        cfg.set_value("last_auto_change", now.timestamp())
-        cfg.flush()
-        # 同步刷新卡片上的缓存值和显示文本。
-        self.last_auto_hard_mirror_card.config_value = now
-        self.last_auto_hard_mirror_card.contentLabel.setText(now.strftime("%Y-%m-%d %H:%M"))
-
     def __initLayout(self):
         """将已创建的设置卡片挂载到各自分组与滚动布局中。"""
         # 先把卡片加入各自的设置分组。
         self.game_setting_group.addSettingCard(self.game_setting_card)
         self.game_setting_group.addSettingCard(self.auto_hard_mirror_card)
-        self.game_setting_group.addSettingCard(self.last_auto_hard_mirror_card)
         self.game_setting_group.addSettingCard(self.hard_mirror_chance_card)
         self.game_setting_group.addSettingCard(self.win_input_type_card)
         self.game_setting_group.addSettingCard(self.memory_protection)
@@ -778,7 +753,6 @@ class SettingInterface(QWidget):
         self.game_setting_group.retranslateUi()
         self.game_setting_card.retranslateUi()
         self.auto_hard_mirror_card.retranslateUi()
-        self.last_auto_hard_mirror_card.retranslateUi()
         self.hard_mirror_chance_card.retranslateUi()
         self.win_input_type_card.retranslateUi()
         self.minimize_to_tray_card.retranslateUi()

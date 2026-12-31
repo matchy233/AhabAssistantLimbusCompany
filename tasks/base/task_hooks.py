@@ -13,6 +13,7 @@ class TaskHooks:
 
     on_hdr_warning: Callable[[Event], None] | None = None
     on_mirror_progress: Callable[[int, int], None] | None = None
+    on_teams_order_changed: Callable[[], None] | None = None
     on_mirror_finished: Callable[[], None] | None = None
     on_task_completed: Callable[[str], None] | None = None
     on_enkephalin_stall: Callable[[str], None] | None = None
