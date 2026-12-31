@@ -370,9 +370,13 @@ class Shop:
                 log.info("已有本体系四级饰品，切换到非激进模式")
                 return
 
-        if auto.find_element(
-            f"mirror/shop/level_IV_gifts/{self.second_system_select}_level_IV.png",
-            take_screenshot=True,
+        if (
+            self.second_system
+            and self.second_system_action[0]
+            and auto.find_element(
+                f"mirror/shop/level_IV_gifts/{self.second_system_select}_level_IV.png",
+                take_screenshot=True,
+            )
         ):
             if self.fuse_IV is True:
                 self.fuse_switch = False
