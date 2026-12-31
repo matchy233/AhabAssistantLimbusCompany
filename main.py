@@ -35,10 +35,11 @@ except (AttributeError, OSError):
 
 # 先配好日志（给 "AALC" logger 挂 handler），再 import 会在 import 期就打日志的 app/config 模块，
 # 否则那些启动日志会丢。
-from module.logger import log
+from module.logger import log, log_uncaught_exceptions
 from module.logger.my_log import Logger
 
 Logger()
+log_uncaught_exceptions()
 
 # 获取管理员权限
 import pyuac
