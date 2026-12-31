@@ -9,8 +9,10 @@ import numpy as np
 import win32gui
 from PIL import Image
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QVBoxLayout, QWidget
+from qfluentwidgets import BodyLabel, PrimaryPushButton, qconfig
 
+from app.common.theme import Spacing
 from module.automation import auto
 from module.config import cfg
 from module.game_and_screen import screen
@@ -871,14 +873,20 @@ class SchemacraftTool(QWidget):
         self.closing = False
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("图式构筑")
-        self.status = QLabel("击败第一层首领后结算并自动重开。前台模式需保持游戏在前台。")
+        self.status = BodyLabel("击败第一层首领后结算并自动重开。前台模式需保持游戏在前台。")
         self.status.setWordWrap(True)
-        self.button = QPushButton("开始")
+        self.button = PrimaryPushButton("开始")
         self.button.clicked.connect(self.toggle_run)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(Spacing.XL, Spacing.XL, Spacing.XL, Spacing.XL)
+        layout.setSpacing(Spacing.L)
         layout.addWidget(self.status)
         layout.addWidget(self.button)
-        self.resize(380, 120)
+        self.resize(380, 160)
+        self._apply_theme_style()
+        qconfig.themeChanged.connect(self._apply_theme_style)
+
+    def _apply_theme_style(self):
         apply_tool_window_theme(self, "SchemacraftTool")
 
     def is_running(self):
