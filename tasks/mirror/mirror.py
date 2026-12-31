@@ -1,3 +1,6 @@
+import logging
+import os
+from time import monotonic
 import re
 import time
 from time import sleep
@@ -43,6 +46,39 @@ def to_log_with_time(msg, elapsed_time):
     minutes, seconds = divmod(remainder, 60)
     time_string = f"{int(hours):02}:{int(minutes):02}:{int(seconds):02}"
     log.info(f"{msg} 总耗时:{time_string}")
+
+
+_bonus_toggle_seen_at = float("-inf")
+
+
+def _claim_without_bonus(**match):
+    """
+    录制专用：确认周加成关闭后才点领取，无法确认时直接结束进程，不让任务层重试。
+    """
+    global _bonus_toggle_seen_at
+    if not auto.find_element("mirror/claim_reward/use_enkephalin_assets.png", take_screenshot=True, **match):
+        return False
+    sleep(1)
+
+    def checked():
+        return auto.find_element(
+            "mirror/claim_reward/weekly_bonuses.png",
+            find_type="image_with_multiple_targets",
+            take_screenshot=True,
+        )
+
+    toggles = checked()
+    if toggles:
+        _bonus_toggle_seen_at = monotonic()
+        for position in toggles:
+            auto.mouse_click(position[0], position[1])
+        sleep(1)
+    if checked() or monotonic() - _bonus_toggle_seen_at > 20:
+        log.error("录制保护: 无法确认周加成已关闭，结束进程，不领奖")
+        logging.shutdown()
+        os._exit(3)
+    log.info("录制保护: 周加成已关闭，点击领取")
+    return auto.click_element("mirror/claim_reward/use_enkephalin_assets.png", take_screenshot=True, **match)
 
 
 class Mirror:
@@ -603,16 +639,6 @@ class Mirror:
                     continue
                 elif auto.click_element("mirror/claim_reward/claim_rewards_assets.png"):
                     sleep(1)
-                    if cfg.no_weekly_bonuses:
-                        bonuses = auto.find_element(
-                            "mirror/claim_reward/weekly_bonuses.png",
-                            find_type="image_with_multiple_targets",
-                            take_screenshot=True,
-                        )
-                        if len(bonuses) >= 1:
-                            for _ in range(len(bonuses)):
-                                position = bonuses.pop(-1)
-                                auto.mouse_click(position[0], position[1])
                     if cfg.hard_mirror_single_bonuses:
                         log.debug("开启了困牢单次领取奖励，如果存在多次奖励，则将单次领取")
                         sleep(1)
@@ -670,14 +696,11 @@ class Mirror:
                     else:
                         msg = "无法识别通行证经验数量，可能是UI发生变化"
                         log.warning(msg)
-                    if auto.click_element(
-                        "mirror/claim_reward/use_enkephalin_assets.png",
-                        take_screenshot=True,
-                    ):
+                    if _claim_without_bonus():
                         sleep(1)
                     retry()
                     continue
-            if auto.click_element("mirror/claim_reward/use_enkephalin_assets.png", threshold=0.75):  # 降低识别阈值
+            if _claim_without_bonus(threshold=0.75):  # 降低识别阈值
                 sleep(1)
                 continue
             # 处理周年活动弹出的窗口
@@ -1583,16 +1606,6 @@ class Mirror:
                 continue
             elif auto.click_element("mirror/claim_reward/claim_rewards_assets.png"):
                 sleep(1)
-                if cfg.no_weekly_bonuses:
-                    bonuses = auto.find_element(
-                        "mirror/claim_reward/weekly_bonuses.png",
-                        find_type="image_with_multiple_targets",
-                        take_screenshot=True,
-                    )
-                    if len(bonuses) >= 1:
-                        for _ in range(len(bonuses)):
-                            position = bonuses.pop(-1)
-                            auto.mouse_click(position[0], position[1])
                 if cfg.hard_mirror_single_bonuses:
                     bonuses = auto.find_element(
                         "mirror/claim_reward/weekly_bonuses.png",
@@ -1604,14 +1617,11 @@ class Mirror:
                         for _ in range(len(bonuses) - 1):
                             position = bonuses.pop(-1)
                             auto.mouse_click(position[0], position[1])
-                if auto.click_element(
-                    "mirror/claim_reward/use_enkephalin_assets.png",
-                    take_screenshot=True,
-                ):
+                if _claim_without_bonus():
                     sleep(1)
                 # TODO: 统计获取的coins
                 continue
-            if auto.click_element("mirror/claim_reward/use_enkephalin_assets.png", threshold=0.75):  # 降低识别阈值
+            if _claim_without_bonus(threshold=0.75):  # 降低识别阈值
                 sleep(1)
                 continue
             # 处理周年活动弹出的窗口
