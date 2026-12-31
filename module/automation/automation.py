@@ -40,8 +40,7 @@ class TextMatchResult:
 class Automation(metaclass=SingletonMeta):
     """自动化管理类，用于管理与游戏窗口有关的自动化操作"""
 
-    def __init__(self, windows_title):
-        self.windows_title = windows_title
+    def __init__(self):
         self.screenshot = None
         self.input_handler = AbstractInput()
         self._screenshot_lock = threading.RLock()
@@ -51,13 +50,13 @@ class Automation(metaclass=SingletonMeta):
         self._interaction_gate = threading.Event()
         self._interaction_gate.set()
 
-        self.init_input()
-
         self.img_cache = {}
         self._unavailable_feature_templates: set[str] = set()
         self.last_screenshot_time = 0
         self.last_click_time = 0
         self.model = "clam"
+
+        self._bind_input_methods(self.input_handler)
 
     def init_input(self):
         """初始化输入处理器，将输入操作如点击、拖动等绑定至实例变量"""
@@ -97,26 +96,28 @@ class Automation(metaclass=SingletonMeta):
 
             self.input_handler = BackgroundInput()
         assert isinstance(self.input_handler, AbstractInput), "输入处理器必须是AbstractInput的实例"
-        self.set_pause = self.input_handler.set_pause
-        self.wait_pause = self.input_handler.wait_pause
+        self._bind_input_methods(self.input_handler)
 
-        self.mouse_click = self.input_handler.mouse_click
-        self.mouse_click_blank = self.input_handler.mouse_click_blank
-        self.mouse_drag = self.input_handler.mouse_drag
-        self.mouse_swipe_for_scroll = self.input_handler.mouse_swipe_for_scroll
-        self.mouse_drag_down = self.input_handler.mouse_drag_down
-        self.mouse_scroll = self.input_handler.mouse_scroll
-        self.mouse_to_blank = self.input_handler.mouse_to_blank
-        self.mouse_drag_link = self.input_handler.mouse_drag_link
-        self.key_press = self.input_handler.key_press
-        self.input_text = self.input_handler.input_text
+    def _bind_input_methods(self, handler: AbstractInput) -> None:
+        self.set_pause = handler.set_pause
+        self.wait_pause = handler.wait_pause
+
+        self.mouse_click = handler.mouse_click
+        self.mouse_click_blank = handler.mouse_click_blank
+        self.mouse_drag = handler.mouse_drag
+        self.mouse_swipe_for_scroll = handler.mouse_swipe_for_scroll
+        self.mouse_drag_down = handler.mouse_drag_down
+        self.mouse_scroll = handler.mouse_scroll
+        self.mouse_to_blank = handler.mouse_to_blank
+        self.mouse_drag_link = handler.mouse_drag_link
+        self.key_press = handler.key_press
+        self.input_text = handler.input_text
 
         methods = inspect.getmembers(AbstractInput, predicate=inspect.isfunction)
         for name, method in methods:
             if name.startswith(("mouse_", "key_", "input_")):
                 method = self._run_business_interaction(name)
                 setattr(self, name, method)
-        self.memory_protection = cfg.memory_protection
 
     def suspend_interactions(self) -> None:
         """暂时阻止业务线程继续点击。"""
@@ -840,7 +841,7 @@ class Automation(metaclass=SingletonMeta):
         在当前截图中查找目标图像的位置
         """
         try:
-            if self.memory_protection:
+            if cfg.memory_protection:
                 memory = psutil.virtual_memory()
                 # memory.percent 直接返回当前已使用的百分比 (0.0 到 100.0)
                 current_percent = memory.percent

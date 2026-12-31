@@ -24,8 +24,11 @@ AhabAssistantLimbusCompany 将界面代码留在 `app/`，把自动化、配置�
 
 ## 启动顺序与模块加载
 
-- `app/__init__.py` 不得在顶层导入 `module.config`。Python 导入任意 `app.*` 子模块都会先执行 `app/__init__.py`。如果它提前加载配置，`main.py` 导入 `app.common.log_dispatcher` 时就会在日志 handler 挂载前触发 `config.yaml` 加载，导致配置升级提示和空配置警告从 `logs/debugLog.log` 与界面日志栏同时丢失。该顺序由 `tests/test_startup_logging.py` 回归校验。
-- `main.py` 必须先完成 `SSLKEYLOGFILE` 清理、工作目录切换、Windows DPI 感知、`Logger(translator=translate_logger_message)` 与 `attach_ui_logging()`，随后再导入 `app.language_manager`、`app.my_app` 与 `module.config`。
+- 应用入口统一通过 `module.config.init_config(writable=...)` 加载全局 `cfg` 与 `theme_list`，入口和业务模块不得直接调用 `cfg.load()` 或 `theme_list.load()`；只有测试或工具用自定义路径构造独立实例时，才在构造后调用一次 `load(writable)`。单个实例只能成功加载一次，重复调用 `load()` 会抛出 `RuntimeError`，防止磁盘旧值覆盖未保存的修改；以相同 `writable` 重复调用 `init_config()` 直接返回，传不同值则抛出 `RuntimeError`。导入 `module.config` 只构造对象，不读写文件、不启动 `ConfigWriter` 线程、不注册 `atexit`，也不在首次访问时自动加载，加载前读取配置会抛出 `RuntimeError`。
+- `writable` 是进程级持久化权限，初始化成功后锁定，禁止同进程重复初始化时隐式切换权限。同一安装目录下只有主桌面进程使用 `writable=True`；独立工具脚本（如 `scripts/match_steam_image.py`、`app/windows_toast.py`、`app/farming_interface.py` 调试入口）、桌面分身与任务子进程使用只读模式（`writable=False`）。只读进程对缺失配置、旧版本迁移、备份恢复与主题包权重同步均仅在内存生效，不创建写盘线程或 `atexit` 钩子，不改动用户配置文件与历史备份，且拒绝报告已持久化的导入操作（外部指定路径的导出不受影响）。
+- `main.py` 必须按以下顺序启动：清理 `SSLKEYLOGFILE`、`os.chdir` 切到程序目录并设置 Windows DPI 感知、挂好 `Logger(translator=translate_logger_message)` 与 `attach_ui_logging()`、检查 `pyuac` 管理员权限并完成必要提权、尝试向已有实例转发参数（转发成功直接退出）。确认当前进程为主桌面实例后再调用 `init_config(writable=True)`、读取 `zoom_scale`、创建 `QApplication` 并初始化语言与主窗口。这样既保证配置升级、备份恢复与空配置提示进入 `logs/debugLog.log` 和界面日志栏，又避免提权前进程或参数转发进程写入共享用户配置。
+- 加载配置前必须先切好工作目录，配置路径在加载时按当时的工作目录解析为绝对路径，之后切换工作目录仍写回同一个文件。可写模式下，用户配置读取、升级、保存都成功后才启动 `ConfigWriter` 线程并注册 `atexit`，只读模式两者都不创建。用户配置加载失败时异常直接抛给入口，`cfg` 保持未加载状态，读取会抛出 `RuntimeError` 且不会读到默认值，也没有遗留的写盘线程，修好文件后可再次调用 `init_config()`。
+- 模块顶层代码（含构造全局对象的 `__init__`）不得读取 `cfg` 或 `theme_list`，应在用到时读取。导入业务模块与主窗口模块不会触发配置读写，import 顺序不再敏感；但若在模块顶层读配置，会在入口调用 `init_config()` 之前直接抛出 `RuntimeError`。
 - `app/tools/__init__.py` 必须保持空白。调用方按需直接导入 `app.tools.manager` 或 `app.tools.ui_style`，避免只取样式函数时级联加载全部小工具窗口与 OCR 模块。
 
 ## 翻译与打包边界

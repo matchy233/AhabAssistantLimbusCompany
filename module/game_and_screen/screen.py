@@ -307,11 +307,14 @@ class Handle:
 
 
 class Screen(metaclass=SingletonMeta):
-    def __init__(self, title: str, game: "Game"):
-        self.title = title
+    def __init__(self, game: "Game"):
         self.game = game
         self.handle = Handle()
         self._stop_callback: Callable[[], None] | None = None
+
+    @property
+    def title(self) -> str:
+        return cfg.game_title_name
 
     def set_stop_callback(self, callback: Callable[[], None] | None) -> None:
         self._stop_callback = callback

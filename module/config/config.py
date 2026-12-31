@@ -16,12 +16,11 @@ from module.after_completion_types import (
     serialize_power_action,
 )
 from module.logger import log
-from utils.singletonmeta import SingletonMeta
 
 from .config_typing import ConfigModel, TeamSetting
 
 
-class Config(metaclass=SingletonMeta):
+class Config:
     def __init__(self, version_path, example_path, config_path, backup_path: str = "config_backup"):
         self.yaml = YAML()
         # 并发与延迟写控制
@@ -32,25 +31,48 @@ class Config(metaclass=SingletonMeta):
         # 后台写盘线程
         self._writer_event = threading.Event()
         self._writer_thread = threading.Thread(target=self._writer_loop, name="ConfigWriter", daemon=True)
-        self._writer_thread.start()
 
-        # 加载版本信息
-        self.version = self._load_version(version_path)
+        self.version_path = version_path
         # 用户配置文件路径
         self.config_path = Path(config_path)
         # example.yaml：既是带注释的模板，也是默认值的唯一来源
         self.example_path = Path(example_path)
         self.backup_path = Path(backup_path)
 
+    def load(self, writable: bool) -> None:
+        if "config" in self.__dict__:
+            raise RuntimeError("配置已加载，重复加载会丢掉还没保存的修改")
+        self.writable = writable
+        # 之后切换工作目录也要写回同一个文件
+        self.config_path = self.config_path.resolve()
+        self.example_path = self.example_path.resolve()
+        self.backup_path = self.backup_path.resolve()
+
+        # 加载版本信息
+        self.version = self._load_version(self.version_path)
+
         # 默认值全部来自 example.yaml（单一来源）；ConfigModel 只负责类型与校验，不再硬编码默认值
         self._defaults: dict = self._load_default_config()
         self.config = ConfigModel(**self._defaults)
 
         # 加载实际配置，此方法会根据实际配置覆盖默认配置
-        self._load_config()
+        try:
+            self._load_config()
+        except BaseException:
+            # 此时 config 里是默认值，不能让业务代码读到
+            del self.config
+            raise
         log.debug(f"配置文件已加载，版本号：{self.version}, 配置版本: {self.get_value('config_version', '未知')}")
-        # 进程退出前确保落盘
-        atexit.register(self.flush)
+        if writable:
+            self._writer_thread.start()
+            # 进程退出前确保落盘
+            atexit.register(self.flush)
+
+    @property
+    def useragent(self) -> dict[str, str]:
+        # 构建用户代理字符串，用于标识此AALC的版本信息
+        # 用户代理是HTTP请求中的一部分，服务器可以使用它来识别客户端的类型和特性
+        return {"User-Agent": f"AhabLimbusCompany/{self.version}"}
 
     def _old_version_cfg_upgrade(self, saved_version: int, loaded_config: dict) -> None:
         """旧版本配置升级处理
@@ -59,9 +81,12 @@ class Config(metaclass=SingletonMeta):
         """
         log.info("检测到旧版本配置文件，正在进行升级...")
 
+        def _read(key: str, default: Any = None) -> Any:
+            return loaded_config.get(key, self.get_value(key, default))
+
         # 镜牢历史数据格式转换
         if saved_version < 1768403022:
-            team_num = len(self.get_value("teams_be_select", []))
+            team_num = len(_read("teams_be_select", []))
 
             def _calculate_time_history(time_list: list[float], count: int) -> list[float]:
                 """从每局都记录转换为只记录三种平均值"""
@@ -113,29 +138,29 @@ class Config(metaclass=SingletonMeta):
 
         # 旧配置类型转换
         if saved_version < 1771413380:
-            if self.get_value("set_win_position", True) is True:
+            if _read("set_win_position", True) is True:
                 loaded_config["set_win_position"] = "free"
         if saved_version < 1771965838:
-            if self.get_value("background_click", True) is True:
+            if _read("background_click", True) is True:
                 loaded_config["win_input_type"] = "background"
             else:
                 loaded_config["win_input_type"] = "foreground"
         if saved_version < 1772205660:
             # 迁移旧版结束后动作配置，按字段独立迁移，避免覆盖用户已设置的新字段
             # 映射表统一由 module.after_completion_types 维护；config 层只负责迁移与落盘。
-            legacy_value = int(self.get_value("after_completion", 0) or 0)
+            legacy_value = int(_read("after_completion", 0) or 0)
             legacy_actions, legacy_power = LEGACY_AFTER_COMPLETION_TO_CONFIG.get(legacy_value, ((), POWER_ACTION_NONE))
             migrated = False
 
             # 仅在 actions 字段缺失或类型错误时补写
-            current_actions = self.get_value("after_completion_actions")
+            current_actions = _read("after_completion_actions")
             if not isinstance(current_actions, list):
                 # 配置文件保持字符串协议，不直接持久化内部 Enum。
                 loaded_config["after_completion_actions"] = serialize_after_actions(legacy_actions)
                 migrated = True
 
             # 仅在 power_action 字段缺失或类型错误时补写（与 actions 独立判断）
-            current_power = self.get_value("after_completion_power_action")
+            current_power = _read("after_completion_power_action")
             if not isinstance(current_power, str):
                 loaded_config["after_completion_power_action"] = serialize_power_action(legacy_power)
                 migrated = True
@@ -171,8 +196,8 @@ class Config(metaclass=SingletonMeta):
 
                 teams[team_key] = settings
             loaded_config["teams"] = teams
-        if saved_version < 1779444115:
-            current_config_path = Path("config.yaml")
+        if saved_version < 1779444115 and self.writable:
+            current_config_path = self.config_path
             suffixes = [".yaml.bak", ".yaml.backup", ".yaml.old"]
             for suffix in suffixes:
                 file = current_config_path.with_suffix(suffix)
@@ -339,6 +364,8 @@ class Config(metaclass=SingletonMeta):
 
     def _save_config(self) -> None:
         """保存到配置文件（立即写盘）"""
+        if not self.writable:
+            return
         # 拷贝快照后在锁外写盘，避免长时间持锁
         with self._lock:
             snapshot = self.config.model_dump()
@@ -356,7 +383,8 @@ class Config(metaclass=SingletonMeta):
         else:
             try:
                 value = getattr(self.config, key, default)
-            except:
+            except TypeError:
+                # 不绑定配置的控件会以 config_name=None 调用（如主题包对话框的 BaseSpinBox(None)），按原行为返回默认值
                 value = default
         return value
 
@@ -491,6 +519,8 @@ class Config(metaclass=SingletonMeta):
 
     def _schedule_save(self) -> None:
         """在时间窗口内合并多次修改，只触发一次写盘。"""
+        if not self.writable:
+            return
         with self._lock:
             self._pending_save = True
             # 取消已有的定时器，重新计时
@@ -601,6 +631,8 @@ class Config(metaclass=SingletonMeta):
 
     def backup_config(self) -> None:
         """备份当前配置到备份目录"""
+        if not self.writable:
+            return
         if not self.backup_path.exists():
             self.backup_path.mkdir(parents=True, exist_ok=True)
         now_time = localtime(time())
@@ -659,19 +691,32 @@ class Config(metaclass=SingletonMeta):
 
     def __getattr__(self, name):
         """允许通过属性访问配置项的值"""
+        if "config" not in self.__dict__:
+            raise RuntimeError(f"配置尚未初始化，读取 {name!r} 前需要先调用 init_config()")
         if hasattr(self.config, name):
             return self.get_value(name)
         raise AttributeError(f"'{type(self).__name__}' 对象没有属性 ‘{name}'")
 
 
-class Theme_pack_list(metaclass=SingletonMeta):
+class ThemePackList:
     def __init__(self, example_path, theme_pack_list_path, theme_pack_weight_path):
         self.yaml = YAML()
-        # 读取默认配置作为同步模板
-        default_config = self._load_default_config(example_path)
+        self.example_path = example_path
         # 获取用户的配置文件路径
         self.theme_pack_list_path = theme_pack_list_path
         self.theme_pack_weight_path = Path(theme_pack_weight_path)
+
+    def load(self, writable: bool) -> None:
+        if "config" in self.__dict__:
+            raise RuntimeError("主题包名单已加载，不能重复加载")
+        self.writable = writable
+        # 之后切换工作目录也要写回同一个文件
+        self.theme_pack_list_path = str(Path(self.theme_pack_list_path).resolve())
+        self.theme_pack_weight_path = self.theme_pack_weight_path.resolve()
+        # 只读进程本应写盘的内容，load_config 优先读这里；None 表示已删除
+        self._unwritten: dict[Path, dict[str, Any] | None] = {}
+        # 读取默认配置作为同步模板
+        default_config = self._load_default_config(self.example_path)
         # 先同步全局和队伍配置文件，再从全局配置文件加载 self.config
         self._sync_team_weight_configs(default_config)
         loaded_config = self.load_config(self.theme_pack_list_path)
@@ -696,7 +741,9 @@ class Theme_pack_list(metaclass=SingletonMeta):
             return
 
         path = Path(self.build_team_weight_path(team_num))
-        if path.exists():
+        if not self.writable:
+            self._unwritten[path] = None
+        elif path.exists():
             path.unlink()
 
     def set_team_weight_config_from_team(self, target_team_num: int, source_team_num: int) -> None:
@@ -709,11 +756,10 @@ class Theme_pack_list(metaclass=SingletonMeta):
         source_path = Path(self.build_team_weight_path(source_team_num))
         target_path = Path(self.build_team_weight_path(target_team_num))
 
-        if not source_path.exists():
+        source_config = self.load_config(str(source_path))
+        if source_config is None:
             return
 
-        with open(source_path, "r", encoding="utf-8") as file:
-            source_config = self.yaml.load(file) or {}
         self.save_config(path=str(target_path), config_data=source_config)
 
     def create_team_weight_config(self, team_num: int) -> None:
@@ -722,7 +768,7 @@ class Theme_pack_list(metaclass=SingletonMeta):
             return
 
         target_path = Path(self.build_team_weight_path(team_num))
-        if target_path.exists():
+        if self._unwritten.get(target_path, target_path.exists()):
             return
 
         self.save_config(path=str(target_path), config_data=copy.deepcopy(self.config))
@@ -797,13 +843,16 @@ class Theme_pack_list(metaclass=SingletonMeta):
 
     def load_config(self, path: str):
         """纯加载函数：从 path 读取并返回配置内容"""
+        if Path(path) in self._unwritten:
+            return copy.deepcopy(self._unwritten[Path(path)])
         try:
             with open(path, "r", encoding="utf-8") as file:
                 return self.yaml.load(file) or {}
         except FileNotFoundError:
             return None
         except Exception as e:
-            sys.exit(f"配置文件{path}加载错误: {e}")
+            log.error(f"配置文件{path}加载错误: {e}", exc_info=True)
+            raise
 
     @staticmethod
     def _update_config(config: dict, new_config: dict) -> None:
@@ -831,6 +880,9 @@ class Theme_pack_list(metaclass=SingletonMeta):
     def save_config(self, path, config_data):
         """保存配置到指定路径，config_data是要保存的配置内容，path是保存路径"""
         config_data = self.config if config_data is None else config_data
+        if not self.writable:
+            self._unwritten[Path(path)] = copy.deepcopy(config_data)
+            return
 
         # 确保父目录存在,如果不存在则自动创建
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -864,6 +916,8 @@ class Theme_pack_list(metaclass=SingletonMeta):
 
     def __getattr__(self, attr: str):
         """允许通过属性访问配置项的值"""
+        if "config" not in self.__dict__:
+            raise RuntimeError(f"主题包名单尚未初始化，读取 {attr!r} 前需要先调用 init_config()")
         if attr in self.config:
             value = self.config[attr]
             if isinstance(value, (list, dict, set)):
