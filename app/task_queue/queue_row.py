@@ -86,11 +86,10 @@ class TaskRow(HoverRow):
 
         self.check_box = CheckBox(self)
         self.check_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        indicator, text_left = checkbox_geometry(self.check_box)
-        self.check_box.setFixedWidth(indicator.right() + 1)
+        _, text_left = checkbox_geometry(self.check_box)
+        self.check_box.setFixedWidth(text_left)
         self.check_box.clicked.connect(lambda checked: self.checkToggled.emit(self.task_id, checked))
         layout.addWidget(self.check_box)
-        layout.addSpacing(text_left - indicator.right() - 1)
 
         self.title = ElidedLabel(self)
         layout.addWidget(self.title, 1)

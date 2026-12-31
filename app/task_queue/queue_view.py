@@ -21,6 +21,12 @@ class RowWidgetDelegate(ListItemDelegate):
     def sizeHint(self, option, index):
         return QSize(option.rect.width(), TASK_ROW_HEIGHT)
 
+    def updateEditorGeometry(self, editor, option, index):
+        # ListItemDelegate 会给首列额外缩进，TaskRow 已经和上下两行共用边距。
+        view = self.parent()
+        assert isinstance(view, QAbstractItemView)
+        editor.setGeometry(view.visualRect(index))
+
 
 class TaskListView(ListView):
     taskSelected = Signal(str)
