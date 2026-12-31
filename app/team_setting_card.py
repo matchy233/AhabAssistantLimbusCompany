@@ -1,4 +1,4 @@
-from PySide6.QtCore import QT_TRANSLATE_NOOP, Qt, QTimer
+from PySide6.QtCore import QT_TRANSLATE_NOOP, QEvent, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from qfluentwidgets import (
+    ComboBox,
     ExpandSettingCard,
     InfoBarPosition,
     PrimaryPushButton,
@@ -20,7 +21,6 @@ from qfluentwidgets import (
     ToolButton,
     ToolTipFilter,
     ToolTipPosition,
-    isDarkTheme,
     qconfig,
 )
 from qfluentwidgets import FluentIcon as FIF
@@ -54,6 +54,7 @@ from app.base_combination import (
 )
 from app.base_tools import BaseCheckBox, BaseComboBox, BaseLabel, BaseLineEdit, BaseSettingLayout
 from app.card.messagebox_custom import BaseInfoBar, MessageBoxConfirm
+from app.common.theme import Spacing, render_qss
 from app.common.ui_config import (
     STARLIGHT_BONUS_COSTS,
     get_starlight_action_label,
@@ -70,6 +71,7 @@ from app.observe_ego_gift_selection import (
 )
 from app.starlight_bonus import StarlightCard, StarlightLevelSelector
 from app.theme_pack_setting_interface import ThemePackSettingDialog
+from app.widget.reflow_grid import ColumnGrid, SettingsForm, fit_longest_option
 from module.config import TeamSetting, cfg, theme_list
 from module.config.team_import_export import (
     apply_team_settings,
@@ -77,6 +79,22 @@ from module.config.team_import_export import (
     generate_team_export_filename,
     import_team_settings,
 )
+
+
+class ContentExpandCard(ExpandSettingCard):
+    """内容换行后高度会变，ExpandSettingCard 只在展开时量一次，这里在内容重新布局后再量"""
+
+    def __init__(self, icon, title: str):
+        super().__init__(icon=icon, title=title)
+        self.viewLayout.setContentsMargins(Spacing.L, Spacing.L, Spacing.L, Spacing.L)
+        self.view.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if obj is self.view and event.type() == QEvent.Type.LayoutRequest:
+            # 布局没生效前 Qt 不会再发 LayoutRequest，先量的话，之后网格换列数就没有下一次机会了
+            self.viewLayout.activate()
+            self._adjustViewSize()
+        return super().eventFilter(obj, event)
 
 
 class TeamSettingCard(QFrame):
@@ -96,11 +114,12 @@ class TeamSettingCard(QFrame):
 
         self.connect_mediator()
         LanguageManager().register_component(self)
-        self.select_system.retranslateUi()
-        self.select_shop_strategy.retranslateUi()
+        self.retranslateUi()
 
     def __init_widget(self):
         self.main_layout = QVBoxLayout(self)
+        self.main_layout.setContentsMargins(0, 0, 0, 0)
+        self.main_layout.setSpacing(Spacing.L)
         self.scroll_general = ScrollArea()
         self.scroll_general.setSmoothMode(SmoothMode.LINEAR, Qt.Orientation.Vertical)
         self.scroll_general.scrollDelagate.verticalSmoothScroll.duration = 100
@@ -111,30 +130,29 @@ class TeamSettingCard(QFrame):
         self.scroll_general.setWidget(self.page_widget)
 
         self.layout_ = QVBoxLayout(self.page_widget)
+        self.layout_.setContentsMargins(0, 0, Spacing.L, 0)
+        self.layout_.setSpacing(Spacing.M)
 
         self.main_layout.addWidget(self.scroll_general)
 
         self.combobox_layout = BaseSettingLayout(box_type=1)
-        self.combobox_layout.setMaximumHeight(75)
-        self.combobox_layout.BoxLayout.setSpacing(40)
-        self.sinner_layout = QGridLayout()
+        self.selectors = ColumnGrid((3, 2, 1))
+        self.sinner_layout = ColumnGrid((6, 4, 3, 2, 1))
 
         self.gift_system_layout = BaseSettingLayout(box_type=2)
-        self.gift_system_layout.setMaximumHeight(150)
-        self.gift_system_list_1 = QHBoxLayout()
-        self.gift_system_list_2 = QHBoxLayout()
+        self.gift_system_list = ColumnGrid((5, 2, 1))
 
-        self.custom_layout = ExpandSettingCard(
+        self.custom_layout = ContentExpandCard(
             icon=FIF.EDIT,
             title=self.tr("自定义设置（设置存在冲突时，将根据优先级覆盖生效）"),
         )
 
-        self.observe_ego_gift_layout = ExpandSettingCard(
+        self.observe_ego_gift_layout = ContentExpandCard(
             icon=FIF.SEARCH,
             title=self.tr("观测EGO饰品"),
         )
 
-        self.custom_layout2 = ExpandSettingCard(icon=FIF.INFO, title=self.tr("编队统计数据"))
+        self.custom_layout2 = ContentExpandCard(icon=FIF.INFO, title=self.tr("编队统计数据"))
 
         self.setting_layout = QHBoxLayout()
 
@@ -292,38 +310,43 @@ class TeamSettingCard(QFrame):
         self.confirm_button.clicked.connect(self.save_team_setting)
 
     def __init_layout(self):
-        self.combobox_layout.add(self.select_team)
-        self.combobox_layout.add(self.select_system)
-        self.combobox_layout.add(self.select_shop_strategy)
+        for selector in (self.select_team, self.select_system, self.select_shop_strategy):
+            self.selectors.addWidget(selector, Qt.AlignmentFlag(0))
+        self.combobox_layout.add(self.selectors)
 
-        self.sinner_layout.setContentsMargins(15, 10, 15, 20)
-        self.sinner_layout.addWidget(self.sinner_YiSang, 0, 0)
-        self.sinner_layout.addWidget(self.sinner_Faust, 0, 1)
-        self.sinner_layout.addWidget(self.sinner_DonQuixote, 0, 2)
-        self.sinner_layout.addWidget(self.sinner_Ryoshu, 0, 3)
-        self.sinner_layout.addWidget(self.sinner_Meursault, 0, 4)
-        self.sinner_layout.addWidget(self.sinner_HongLu, 0, 5)
-        self.sinner_layout.setVerticalSpacing(10)
-        self.sinner_layout.addWidget(self.sinner_Heathcliff, 1, 0)
-        self.sinner_layout.addWidget(self.sinner_Ishmael, 1, 1)
-        self.sinner_layout.addWidget(self.sinner_Rodion, 1, 2)
-        self.sinner_layout.addWidget(self.sinner_Sinclair, 1, 3)
-        self.sinner_layout.addWidget(self.sinner_Outis, 1, 4)
-        self.sinner_layout.addWidget(self.sinner_Gregor, 1, 5)
+        # 鼠标移上去时罪人卡原地放大到 1.1 倍（155x239 每边多 8px 和 12px），边距给它留出位置
+        self.sinner_layout.setContentsMargins(Spacing.S, Spacing.M, Spacing.S, Spacing.M)
+        for sinner_select in (
+            self.sinner_YiSang,
+            self.sinner_Faust,
+            self.sinner_DonQuixote,
+            self.sinner_Ryoshu,
+            self.sinner_Meursault,
+            self.sinner_HongLu,
+            self.sinner_Heathcliff,
+            self.sinner_Ishmael,
+            self.sinner_Rodion,
+            self.sinner_Sinclair,
+            self.sinner_Outis,
+            self.sinner_Gregor,
+        ):
+            self.sinner_layout.addWidget(sinner_select, Qt.AlignmentFlag.AlignCenter)
 
-        self.gift_system_list_1.addWidget(self.burn)
-        self.gift_system_list_1.addWidget(self.bleed)
-        self.gift_system_list_1.addWidget(self.tremor)
-        self.gift_system_list_1.addWidget(self.rupture)
-        self.gift_system_list_1.addWidget(self.sinking)
-        self.gift_system_list_2.addWidget(self.poise)
-        self.gift_system_list_2.addWidget(self.charge)
-        self.gift_system_list_2.addWidget(self.slash)
-        self.gift_system_list_2.addWidget(self.pierce)
-        self.gift_system_list_2.addWidget(self.blunt)
+        for check_box in (
+            self.burn,
+            self.bleed,
+            self.tremor,
+            self.rupture,
+            self.sinking,
+            self.poise,
+            self.charge,
+            self.slash,
+            self.pierce,
+            self.blunt,
+        ):
+            self.gift_system_list.addWidget(check_box)
         self.gift_system_layout.add(self.shop_setting)
-        self.gift_system_layout.add(self.gift_system_list_1)
-        self.gift_system_layout.add(self.gift_system_list_2)
+        self.gift_system_layout.add(self.gift_system_list)
 
         self.setting_layout.addWidget(self.export_button)
         self.setting_layout.addWidget(self.import_button)
@@ -332,15 +355,16 @@ class TeamSettingCard(QFrame):
         self.setting_layout.addWidget(self.confirm_button)
 
         self.layout_.addWidget(self.combobox_layout)
-        self.layout_.addLayout(self.sinner_layout)
+        self.layout_.addWidget(self.sinner_layout)
         self.layout_.addWidget(self.gift_system_layout)
         self.layout_.addWidget(self.custom_layout)
         self.layout_.addWidget(self.observe_ego_gift_layout)
         self.layout_.addWidget(self.custom_layout2)
+        self.layout_.addStretch()
 
         self.main_layout.addLayout(self.setting_layout)
-        self.main_layout.addSpacing(15)
-        self.setting_layout.setContentsMargins(10, 0, 10, 0)  # 手动对齐其他组件
+        self.setting_layout.setSpacing(Spacing.S)
+        self.setting_layout.setContentsMargins(0, 0, Spacing.L, 0)  # 和滚动内容左右对齐
 
         self.custom_layout.viewLayout.addWidget(self.customize_settings_module)
         self.observe_ego_gift_layout.viewLayout.addWidget(self.observe_ego_gift_module)
@@ -623,6 +647,9 @@ class TeamSettingCard(QFrame):
         self.sinner_Outis.name_label.setText(self.tr("奥提斯"))
         self.sinner_Gregor.name_label.setText(self.tr("格里高尔"))
         self.shop_setting.label.setText(self.tr("舍弃的体系"))
+        self.custom_layout.card.setTitle(self.tr("自定义设置（设置存在冲突时，将根据优先级覆盖生效）"))
+        self.observe_ego_gift_layout.card.setTitle(self.tr("观测EGO饰品"))
+        self.custom_layout2.card.setTitle(self.tr("编队统计数据"))
 
         self.burn.check_box.setText(self.tr("烧伤"))
         self.bleed.check_box.setText(self.tr("流血"))
@@ -634,6 +661,9 @@ class TeamSettingCard(QFrame):
         self.slash.check_box.setText(self.tr("斩击"))
         self.pierce.check_box.setText(self.tr("突刺"))
         self.blunt.check_box.setText(self.tr("打击"))
+
+        for selector in (self.select_team, self.select_system, self.select_shop_strategy):
+            fit_longest_option([selector.combo_box.combo_box])
 
         self.export_button.setText(self.tr("导出设置"))
         self.import_button.setText(self.tr("导入设置"))
@@ -647,6 +677,8 @@ class CustomizeSettingsModule(QFrame):
         self.team_num = team_num
         self.setObjectName("CustomizeSettingsModule")
         self.main_layout = QVBoxLayout(self)
+        self.main_layout.setContentsMargins(0, 0, 0, 0)
+        self.main_layout.setSpacing(Spacing.XL)
         self.__init_widget()
         self.__init_card()
         self.__init_layout()
@@ -655,15 +687,7 @@ class CustomizeSettingsModule(QFrame):
         self.retranslateUi()
 
     def __init_widget(self):
-        self.first_line_widget = QWidget()
-        self.first_line = QHBoxLayout(self.first_line_widget)
-        self.second_line_widget = QWidget()
-        self.second_line = QHBoxLayout(self.second_line_widget)
-        self.third_line_widget = QWidget()
-        self.third_line = QHBoxLayout(self.third_line_widget)
-
-        self.features_patch_widget_1 = QWidget()
-        self.features_patch_line_1 = QHBoxLayout(self.features_patch_widget_1)
+        self.switches = ColumnGrid((4, 3, 2, 1))
 
         self.star_layout = BaseSettingLayout(box_type=2)
         self.star_layout.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -672,27 +696,10 @@ class CustomizeSettingsModule(QFrame):
         self.star_list = QGridLayout()
         self.star_list.setVerticalSpacing(10)
 
-        self.fourth_line_widget = QWidget()
-        self.fourth_line = QHBoxLayout(self.fourth_line_widget)
-        self.features_patch_widget_2 = QWidget()
-        self.features_patch_line_2 = QVBoxLayout(self.features_patch_widget_2)
-        self.fifth_line_widget = QWidget()
-        self.fifth_line = QHBoxLayout(self.fifth_line_widget)
-        self.second_system_widget = QWidget()
-        self.second_system_layout = QVBoxLayout(self.second_system_widget)
-        self.second_system_line1 = QHBoxLayout()
-        self.second_system_line2 = QHBoxLayout()
-        self.seventh_line_widget = QWidget()
-        self.seventh_line = QHBoxLayout(self.seventh_line_widget)
-        self.eighth_line_widget = QWidget()
-        self.eighth_line = QHBoxLayout(self.eighth_line_widget)
-        self.ninth_line_widget = QWidget()
-        self.ninth_line = QHBoxLayout(self.ninth_line_widget)
-        self.tenth_line_widget = QWidget()
-        self.tenth_line = QHBoxLayout(self.tenth_line_widget)
-        self.eleventh_line_widget = QWidget()
-        self.eleventh_line = QHBoxLayout(self.eleventh_line_widget)
-        self.floor_shop = QHBoxLayout()
+        self.form = SettingsForm()
+        self.second_system_actions = ColumnGrid((4, 2, 1))
+        self.floor_shop = ColumnGrid((5, 3, 2, 1))
+        self.team_code_label = QWidget()
 
     def __init_card(self):
         self.do_not_heal = BaseCheckBox("do_not_heal", None, QT_TRANSLATE_NOOP("BaseCheckBox", "不治疗罪人"))
@@ -738,9 +745,6 @@ class CustomizeSettingsModule(QFrame):
             mirror_floor_options,
             vbox=False,
         )
-        self.normal_to_hard_floor.layout_.takeAt(1)
-        self.normal_to_hard_floor.label.setFixedWidth(150)
-        self.normal_to_hard_floor.combo_box.setFixedWidth(300)
         self.use_starlight = BaseCheckBox("use_starlight", None, QT_TRANSLATE_NOOP("BaseCheckBox", "开局星光换钱"))
 
         self.aggressive_also_enhance = BaseCheckBox(
@@ -793,13 +797,6 @@ class CustomizeSettingsModule(QFrame):
             "fixed_team_use_select",
         )
         self.fixed_team_use.add_items(fixed_team_use)
-        fixed_team_margins = self.fixed_team_use.hBoxLayout.contentsMargins()
-        self.normal_to_hard_floor.layout_.setContentsMargins(
-            fixed_team_margins.left(),
-            fixed_team_margins.top(),
-            fixed_team_margins.right(),
-            fixed_team_margins.bottom(),
-        )
         self.reward_cards = CheckBoxWithComboBox(
             "reward_cards",
             QT_TRANSLATE_NOOP("CheckBoxWithComboBox", "奖励卡优先度"),
@@ -965,35 +962,29 @@ class CustomizeSettingsModule(QFrame):
         )
         self.team_code_warning = BaseLabel("")
         self.team_code_warning.add_icon(FIF.INFO)
-        self.team_code_warning.setMaximumWidth(40)
-        self.team_code_warning.iconLabel.setToolTip(
-            self.tr("后台模式下输入编队码可能不稳定\n输入编队码会覆盖原有的队伍配置")
-        )
         self.team_code_warning.iconLabel.setToolTipDuration(-1)
         self.team_code_input = BaseLineEdit("team_code", self)
-        self.team_code_input.line_edit.setPlaceholderText(self.tr("输入编队码"))
-        self.team_code_input.line_edit.setMaximumWidth(400)
 
     def __init_layout(self):
-        self.first_line.addWidget(self.do_not_heal)
-        self.first_line.addWidget(self.do_not_buy)
-        self.first_line.addWidget(self.do_not_fuse)
-        self.first_line.addWidget(self.do_not_sell)
-        self.first_line.addWidget(self.do_not_enhance)
-
-        self.second_line.addWidget(self.only_aggressive_fuse)
-        self.second_line.addWidget(self.do_not_system_fuse)
-        self.second_line.addWidget(self.only_system_fuse)
-
-        self.third_line.addWidget(self.avoid_skill_3)
-        self.third_line.addWidget(self.prioritize_skill_3)
-        self.third_line.addWidget(self.re_formation_each_floor)
-        self.third_line.addWidget(self.use_starlight)
-
-        self.features_patch_line_1.addWidget(self.aggressive_also_enhance)
-        self.features_patch_line_1.addWidget(self.aggressive_save_systems)
-        self.features_patch_line_1.addWidget(self.defense_first_round)
-        self.features_patch_line_1.addWidget(self.defense_for_solo)
+        for check_box in (
+            self.do_not_heal,
+            self.do_not_buy,
+            self.do_not_fuse,
+            self.do_not_sell,
+            self.do_not_enhance,
+            self.only_aggressive_fuse,
+            self.do_not_system_fuse,
+            self.only_system_fuse,
+            self.avoid_skill_3,
+            self.prioritize_skill_3,
+            self.re_formation_each_floor,
+            self.use_starlight,
+            self.aggressive_also_enhance,
+            self.aggressive_save_systems,
+            self.defense_first_round,
+            self.defense_for_solo,
+        ):
+            self.switches.addWidget(check_box)
         self.defense_for_solo.hBoxLayout.addWidget(self.defense_for_solo_turns, alignment=Qt.AlignmentFlag.AlignLeft)
 
         self.star_list.addWidget(self.starlight_select_all_wrapper, 0, 0)
@@ -1014,62 +1005,61 @@ class CustomizeSettingsModule(QFrame):
         self.star_list.addWidget(self.starlight_10, 2, 4)
         self.star_layout.add(self.star_list)
 
-        self.fourth_line.addWidget(self.after_level_IV)
-        self.fourth_line.addWidget(self.shopping_strategy)
+        for check_box in (
+            self.second_system_fuse_IV,
+            self.second_system_buy,
+            self.second_system_select,
+            self.second_system_power_up,
+        ):
+            self.second_system_actions.addWidget(check_box)
+            check_box.set_box_enabled(self.second_system.box.check_box.isChecked())
+            self.second_system.box.check_box.toggled.connect(check_box.set_box_enabled)
 
-        self.features_patch_line_2.addWidget(self.fixed_team_use)
-        self.features_patch_line_2.addWidget(self.normal_to_hard_floor)
-        self.features_patch_line_2.addWidget(self.reward_cards)
+        for check_box in (
+            self.floor_shop_1,
+            self.floor_shop_2,
+            self.floor_shop_3,
+            self.floor_shop_4,
+            self.floor_shop_5,
+        ):
+            self.floor_shop.addWidget(check_box)
 
-        self.fifth_line.addWidget(self.opening_items, Qt.AlignLeft)
+        team_code_layout = QHBoxLayout(self.team_code_label)
+        team_code_layout.setContentsMargins(0, 0, 0, 0)
+        team_code_layout.setSpacing(0)
+        team_code_layout.addWidget(self.use_team_code)
+        team_code_layout.addWidget(self.team_code_warning)
 
-        self.second_system_line1.addWidget(self.second_system)
-        self.second_system_line2.addSpacing(115)
-        self.second_system_line2.addWidget(self.second_system_fuse_IV)
-        self.second_system_line2.addWidget(self.second_system_buy)
-        self.second_system_line2.addWidget(self.second_system_select)
-        self.second_system_line2.addWidget(self.second_system_power_up)
-        self.second_system_layout.addLayout(self.second_system_line1)
-        self.second_system_layout.addLayout(self.second_system_line2)
+        for row in (
+            self.fixed_team_use,
+            self.normal_to_hard_floor,
+            self.reward_cards,
+            self.after_level_IV,
+            self.shopping_strategy,
+            self.opening_items,
+            self.second_system,
+        ):
+            self._add_to_form(row)
+        self.form.add_wide_row(None, self.second_system_actions)
+        self._add_to_form(self.skill_replacement)
+        self.form.add_wide_row(self.ignore_shop, self.floor_shop)
+        self._add_to_form(self.max_keyword_refresh)
+        self._add_to_form(self.max_normal_refresh)
+        self.form.add_row(self.use_custom_theme_pack_weight, self.select_theme_pack_weight_button)
+        self.form.add_row(self.team_code_label, self.team_code_input)
 
-        self.seventh_line.addWidget(self.skill_replacement)
-
-        self.eighth_line.addWidget(self.ignore_shop)
-        self.eighth_line.addSpacing(20)
-        self.floor_shop.addWidget(self.floor_shop_1)
-        self.floor_shop.addWidget(self.floor_shop_2)
-        self.floor_shop.addWidget(self.floor_shop_3)
-        self.floor_shop.addWidget(self.floor_shop_4)
-        self.floor_shop.addWidget(self.floor_shop_5)
-        self.eighth_line.addLayout(self.floor_shop, Qt.AlignLeft)
-
-        self.ninth_line.addWidget(self.max_keyword_refresh)
-        self.ninth_line.addWidget(self.max_normal_refresh)
-        self.ninth_line.addStretch()
-
-        self.tenth_line.addWidget(self.use_custom_theme_pack_weight)
-        self.tenth_line.addWidget(self.select_theme_pack_weight_button)
-        self.tenth_line.addStretch()
-
-        self.eleventh_line.addWidget(self.use_team_code)
-        self.eleventh_line.addWidget(self.team_code_warning)
-        self.eleventh_line.addWidget(self.team_code_input)
-        self.eleventh_line.addStretch()
-
-        self.main_layout.addWidget(self.first_line_widget)
-        self.main_layout.addWidget(self.second_line_widget)
-        self.main_layout.addWidget(self.third_line_widget)
-        self.main_layout.addWidget(self.features_patch_widget_1)
+        self.main_layout.addWidget(self.switches)
         self.main_layout.addWidget(self.star_layout)
-        self.main_layout.addWidget(self.features_patch_widget_2, Qt.AlignLeft)
-        self.main_layout.addWidget(self.fourth_line_widget)
-        self.main_layout.addWidget(self.fifth_line_widget)
-        self.main_layout.addWidget(self.second_system_widget)
-        self.main_layout.addWidget(self.seventh_line_widget)
-        self.main_layout.addWidget(self.eighth_line_widget)
-        self.main_layout.addWidget(self.ninth_line_widget)
-        self.main_layout.addWidget(self.tenth_line_widget)
-        self.main_layout.addWidget(self.eleventh_line_widget)
+        self.main_layout.addWidget(self.form)
+
+    def _add_to_form(self, row: CheckBoxWithComboBox | LabelWithComboBox) -> None:
+        """只把 row 里的控件放进网格，各行的下拉框才能对齐；row 自己留着负责翻译和选项"""
+        if isinstance(row, LabelWithComboBox):
+            self.form.add_row(row.label, row.combo_box)
+        elif row.additional_combo_box is None:
+            self.form.add_row(row.box, row.combo_box)
+        else:
+            self.form.add_row(row.box, row.combo_box, row.additional_combo_box)
 
     def __set_all_starlight(self, bonus_value: int):
         mediator.team_setting.emit({"starlight_all_state": max(0, min(int(bonus_value), 3))})
@@ -1135,13 +1125,23 @@ class CustomizeSettingsModule(QFrame):
         self.use_custom_theme_pack_weight.retranslateUi()
         self.select_theme_pack_weight_button.setText(self.tr("权重选择"))
         self.use_team_code.retranslateUi()
+        self.team_code_warning.iconLabel.setToolTip(
+            self.tr("后台模式下输入编队码可能不稳定\n输入编队码会覆盖原有的队伍配置")
+        )
+        self.team_code_input.line_edit.setPlaceholderText(self.tr("输入编队码"))
 
-        self.max_keyword_refresh.setToolTip(self.tr("每次商店访问时定向刷新商品的次数上限"))
-        self.max_normal_refresh.setToolTip(self.tr("每次商店访问时普通刷新商品的次数上限"))
+        for widget in (self.max_keyword_refresh.label, self.max_keyword_refresh.combo_box):
+            widget.setToolTip(self.tr("每次商店访问时定向刷新商品的次数上限"))
+        for widget in (self.max_normal_refresh.label, self.max_normal_refresh.combo_box):
+            widget.setToolTip(self.tr("每次商店访问时普通刷新商品的次数上限"))
+
+        fit_longest_option(self.form.findChildren(ComboBox))
 
 
 class SystemIconButton(QLabel):
     """体系图标按钮"""
+
+    ICON_SIZE = 48
 
     def __init__(self, system: str, icon_path: str, tooltip: str, parent=None, force_text: bool = False):
         super().__init__(parent)
@@ -1150,26 +1150,25 @@ class SystemIconButton(QLabel):
         self._force_text = force_text
         self._normal_pixmap = QPixmap(icon_path)
         if not self._force_text and not self._normal_pixmap.isNull():
-            self.setPixmap(self._normal_pixmap.scaled(48, 48, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.setPixmap(
+                self._normal_pixmap.scaled(self.ICON_SIZE, self.ICON_SIZE, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            )
         else:
             self.setText(tooltip)
-        self.setFixedSize(54, 54)
+        self.setFixedSize(self.ICON_SIZE + Spacing.S, self.ICON_SIZE + Spacing.S)
         self.setAlignment(Qt.AlignCenter)
-        self.setCursor(Qt.PointingHandCursor)
         qconfig.themeChanged.connect(self._refresh_style)
         self._refresh_style()
 
-    def _refresh_style(self, theme=None):
-        is_text_mode = self._force_text or self._normal_pixmap.isNull()
-        text_style = f"font-size: 12px; color: {'white' if isDarkTheme() else 'black'};" if is_text_mode else ""
-        if self._active:
-            self.setStyleSheet(
-                f"border: 2px solid rgba(128,128,128,0.45); border-radius: 6px; background-color: transparent;{text_style}"
+    def _refresh_style(self):
+        border = "2px solid $border_strong" if self._active else "1px solid $border"
+        self.setStyleSheet(
+            render_qss(
+                "SystemIconButton {"
+                f"border: {border}; border-radius: $radius_control; background-color: transparent;"
+                "font-size: $font_caption; color: $text_primary; }"
             )
-        else:
-            self.setStyleSheet(
-                f"border: 1px solid rgba(128,128,128,0.25); border-radius: 6px; background-color: transparent;{text_style}"
-            )
+        )
 
     def set_active(self, active: bool):
         self._active = active
@@ -1194,12 +1193,23 @@ class SystemIconButton(QLabel):
 class PreviewGiftLabel(QLabel):
     """预览区体系图标，点击后定位到对应控件组"""
 
+    ICON_SIZE = 32
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.row_index: int | None = None
-        self.setFixedSize(36, 36)
+        self.setFixedSize(self.ICON_SIZE + Spacing.XS, self.ICON_SIZE + Spacing.XS)
         self.setAlignment(Qt.AlignCenter)
-        self.setCursor(Qt.PointingHandCursor)
+        qconfig.themeChanged.connect(self._refresh_style)
+        self._refresh_style()
+
+    def _refresh_style(self):
+        self.setStyleSheet(
+            render_qss(
+                "PreviewGiftLabel {"
+                "border: 1px solid $border; border-radius: $radius_small; background-color: $fill_subtle; }"
+            )
+        )
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self.row_index is not None:
@@ -1226,7 +1236,7 @@ class ObserveEgoGiftModule(QFrame):
         self.setObjectName("ObserveEgoGiftModule")
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(0, 0, 0, 0)
-        self.main_layout.setSpacing(6)
+        self.main_layout.setSpacing(Spacing.S)
 
         self._row_selections = ensure_placeholder_row([])
         self._row_widgets: list[ObserveGiftSelectionRow] = []
@@ -1244,7 +1254,7 @@ class ObserveEgoGiftModule(QFrame):
         self.top_row_widget = QWidget()
         self.top_row_layout = QHBoxLayout(self.top_row_widget)
         self.top_row_layout.setContentsMargins(0, 0, 0, 0)
-        self.top_row_layout.setSpacing(8)
+        self.top_row_layout.setSpacing(Spacing.S)
         self.top_row_layout.setAlignment(Qt.AlignLeft)
 
         self.observe_ego_gift_checkbox = BaseCheckBox(
@@ -1257,37 +1267,33 @@ class ObserveEgoGiftModule(QFrame):
         self.selected_preview_widget = QWidget()
         self.selected_preview_layout = QHBoxLayout(self.selected_preview_widget)
         self.selected_preview_layout.setContentsMargins(0, 0, 0, 0)
-        self.selected_preview_layout.setSpacing(4)
+        self.selected_preview_layout.setSpacing(Spacing.XS)
         self.selected_preview_layout.setAlignment(Qt.AlignLeft)
         self._preview_labels: list[PreviewGiftLabel] = []
         for _ in range(MAX_OBSERVE_GIFT_SELECTIONS):
             lbl = PreviewGiftLabel()
-            lbl.setStyleSheet(
-                "border: 1px solid rgba(128,128,128,0.4); border-radius: 4px; background-color: rgba(0,0,0,0.1);"
-            )
             self._preview_labels.append(lbl)
             self.selected_preview_layout.addWidget(lbl)
-        self.selected_preview_layout.addSpacing(4)
+        self.selected_preview_layout.addSpacing(Spacing.XS)
 
         self.preview_hint_button = ToolButton(FIF.INFO, self.selected_preview_widget)
-        self.preview_hint_button.setFixedSize(32, 32)
         self.preview_hint_button.setCursor(Qt.ArrowCursor)
         self.preview_hint_button.setToolTip(self._preview_hint_tooltip())
         self.preview_hint_button.installEventFilter(
-            ToolTipFilter(self.preview_hint_button, showDelay=0, position=ToolTipPosition.BOTTOM_LEFT)
+            ToolTipFilter(self.preview_hint_button, showDelay=0, position=ToolTipPosition.TOP_LEFT)
         )
         self.selected_preview_layout.addWidget(self.preview_hint_button)
 
         self.system_select_widget = QWidget()
         self.system_select_layout = QHBoxLayout(self.system_select_widget)
         self.system_select_layout.setContentsMargins(0, 0, 0, 0)
-        self.system_select_layout.setSpacing(5)
+        self.system_select_layout.setSpacing(Spacing.S)
         self.system_select_layout.setAlignment(Qt.AlignLeft)
 
         self.selection_rows_widget = QWidget()
         self.selection_rows_layout = QVBoxLayout(self.selection_rows_widget)
-        self.selection_rows_layout.setContentsMargins(0, 4, 0, 4)
-        self.selection_rows_layout.setSpacing(6)
+        self.selection_rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.selection_rows_layout.setSpacing(Spacing.S)
         self.selection_rows_layout.setAlignment(Qt.AlignTop)
 
     def __init_card(self):
@@ -1393,7 +1399,6 @@ class ObserveEgoGiftModule(QFrame):
             self.selection_rows_layout.addWidget(row_widget)
 
         self._refresh_preview()
-        QTimer.singleShot(0, self._notify_expand_card)
 
         if target_row_index is not None:
             QTimer.singleShot(0, lambda index=target_row_index: self._scroll_to_row(index))
@@ -1424,16 +1429,6 @@ class ObserveEgoGiftModule(QFrame):
             new_rows.append(ObserveGiftSelection(system=btn.system))
             self._row_selections = self._normalize_row_selections(new_rows)
             self._rebuild_rows(target_row_index=len(self._row_selections) - 1, emit=True)
-
-    def _notify_expand_card(self):
-        from qfluentwidgets import ExpandSettingCard
-
-        w = self.parent()
-        while w:
-            if isinstance(w, ExpandSettingCard):
-                w._adjustViewSize()
-                return
-            w = w.parent()
 
     def _on_row_selection_changed(self, row_index: int, selection: ObserveGiftSelection):
         if not (0 <= row_index < len(self._row_selections)):
@@ -1470,17 +1465,13 @@ class ObserveEgoGiftModule(QFrame):
                 label.row_index = row_index
                 pixmap = QPixmap(f"./assets/app/status_effects/{selection.system}.png")
                 if not pixmap.isNull():
-                    label.setPixmap(pixmap.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                    label.setStyleSheet(
-                        "border: 1px solid rgba(128,128,128,0.4); border-radius: 4px; background-color: rgba(0,0,0,0.1);"
+                    label.setPixmap(
+                        pixmap.scaled(label.ICON_SIZE, label.ICON_SIZE, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                     )
                     continue
 
             label.row_index = None
             label.clear()
-            label.setStyleSheet(
-                "border: 1px solid rgba(128,128,128,0.4); border-radius: 4px; background-color: rgba(0,0,0,0.1);"
-            )
 
     def load_selected(self, selected: list[str]):
         self._row_selections = parse_observe_ego_gift_values(selected)
@@ -1514,26 +1505,22 @@ class CustomizeInfoModule(QFrame):
         super().__init__(parent)
         self.setObjectName("CustomizeInfoModule")
         self.main_layout = QVBoxLayout(self)
+        self.main_layout.setContentsMargins(0, 0, 0, 0)
+        self.main_layout.setSpacing(Spacing.L)
         self.__init_widget()
         self.__init_card()
         self.__init_layout()
 
         self.team_num = team_num
         self.info = self.get_info(team_num)
-        self.update_data()
 
         LanguageManager().register_component(self)
         self.retranslateUi()
 
     def __init_widget(self):
-        self.first_line_widget = QWidget()
-        self.first_line = QHBoxLayout(self.first_line_widget)
-        self.second_line_widget = QWidget()
-        self.second_line = QHBoxLayout(self.second_line_widget)
-        self.third_line_widget = QWidget()
-        self.third_line = QHBoxLayout(self.third_line_widget)
-        self.fresh_data_button_layout = QHBoxLayout()
-        self.clear_data_button_layout = QHBoxLayout()
+        self.statistics = ColumnGrid((3, 1))
+        self.button_layout = QHBoxLayout()
+        self.button_layout.setSpacing(Spacing.S)
 
     def __init_card(self):
         self.total_count = BaseLabel(self.tr("总镜牢次数: 统计数据不足"), parent=self)
@@ -1552,26 +1539,29 @@ class CustomizeInfoModule(QFrame):
         self.clear_data_button.clicked.connect(self.clear_data)
 
     def __init_layout(self):
-        self.first_line.addWidget(self.total_count)
-        self.first_line.addWidget(self.hard_count)
-        self.first_line.addWidget(self.normal_count)
-        self.second_line.addWidget(self.average_time_hard)
-        self.second_line.addWidget(self.average_time_hard_last5)
-        self.second_line.addWidget(self.average_time_hard_last10)
-        self.third_line.addWidget(self.average_time_normal)
-        self.third_line.addWidget(self.average_time_normal_last5)
-        self.third_line.addWidget(self.average_time_normal_last10)
-        self.fresh_data_button_layout.addWidget(self.refesh_button)
-        self.clear_data_button_layout.addWidget(self.clear_data_button)
+        for label in (
+            self.total_count,
+            self.hard_count,
+            self.normal_count,
+            self.average_time_hard,
+            self.average_time_hard_last5,
+            self.average_time_hard_last10,
+            self.average_time_normal,
+            self.average_time_normal_last5,
+            self.average_time_normal_last10,
+        ):
+            self.statistics.addWidget(label)
+        self.button_layout.addWidget(self.refesh_button)
+        self.button_layout.addWidget(self.clear_data_button)
+        self.button_layout.addStretch()
 
-        self.main_layout.addWidget(self.first_line_widget)
-        self.main_layout.addWidget(self.second_line_widget)
-        self.main_layout.addWidget(self.third_line_widget)
-        self.main_layout.addLayout(self.fresh_data_button_layout)
-        self.main_layout.addLayout(self.clear_data_button_layout)
+        self.main_layout.addWidget(self.statistics)
+        self.main_layout.addLayout(self.button_layout)
 
     def retranslateUi(self):
-        pass
+        self.update_data()
+        self.refesh_button.setText(self.tr("刷新数据"))
+        self.clear_data_button.setText(self.tr("清除历史统计数据"))
 
     def get_info(self, team_num: int):
         return_dict = {}
