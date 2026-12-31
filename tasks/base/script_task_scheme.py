@@ -331,6 +331,8 @@ def Mirror_task(hooks: TaskHooks | None = None):
                 cfg.set_value("hard_mirror_chance", chance)
                 if chance == 0:
                     cfg.set_value("hard_mirror", False)
+            # 本局的耗时统计、队伍轮换和困牢次数一起提交给界面进程：子进程被结束时，这局要么整局计入，要么整局不算。
+            cfg.flush()
 
             # 更新进度条
             finish_times += 1

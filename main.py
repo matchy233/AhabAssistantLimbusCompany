@@ -35,6 +35,12 @@ if IS_WINDOWS:
             except Exception:
                 pass
 
+# 界面进程启动主任务时用 --script-worker 再起一个自己，跑完任务就退出，不建界面、不加载 Qt。
+if sys.argv[1:2] == ["--script-worker"]:
+    from tasks.base.script_worker import worker_main
+
+    worker_main(sys.argv[2], int(sys.argv[3]))
+
 # 先配好日志（给 "AALC" logger 挂 handler），再 import 会在 import 期就打日志的 app/config 模块，
 # 否则那些启动日志会丢。
 from app.common.log_dispatcher import attach_ui_logging, translate_logger_message

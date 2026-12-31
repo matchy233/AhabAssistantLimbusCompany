@@ -4,7 +4,7 @@ import sys
 import threading
 from pathlib import Path
 from time import localtime, strftime, time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from ruamel.yaml import YAML, YAMLError
@@ -20,15 +20,29 @@ from utils.singletonmeta import SingletonMeta
 
 from .config_typing import ConfigModel, TeamSetting
 
+# (从配置根到该项的路径, 新值)，例如 (("teams", "3", "mirror_hard_count"), 12)
+ConfigChanges = list[tuple[tuple[str, ...], Any]]
+
+
+def _changed_items(old: Any, new: Any, path: tuple[str, ...] = ()) -> ConfigChanges:
+    if isinstance(old, dict) and isinstance(new, dict) and old.keys() == new.keys():
+        return [item for key in new for item in _changed_items(old[key], new[key], (*path, key))]
+    return [] if old == new else [(path, new)]
+
 
 class Config(metaclass=SingletonMeta):
-    def __init__(self, version_path, example_path, config_path, backup_path: str = "config_backup"):
+    def __init__(self, version_path, example_path, config_path, backup_path: str = "config_backup", *, writes_file: bool = True):
         self.yaml = YAML()
         # 并发与延迟写控制
         self._lock = threading.RLock()
         self._save_timer = None
         self._save_interval = 1.0  # 秒：在此时间窗口内的多次修改合并为一次写盘
         self._pending_save = False
+        # 脚本运行在子进程时，两个进程各有一份 config。保存时和 _synced（两边上次一致的内容）比较，
+        # 把不同的项交给 _sync_send；靠比较来发现改动，直接给 cfg.config.teams[...] 的字段赋值也不会漏。
+        self._sync_send: Callable[[ConfigChanges], None] | None = None
+        self._synced: dict[str, Any] = {}
+        self._writes_file = writes_file
         # 后台写盘线程
         self._writer_event = threading.Event()
         self._writer_thread = threading.Thread(target=self._writer_loop, name="ConfigWriter", daemon=True)
@@ -268,7 +282,8 @@ class Config(metaclass=SingletonMeta):
                     normalized_queue = self._normalize_team_queue(queue_in_loaded_config)
                 self._sync_legacy_team_state(normalized_queue)
                 # 成功加载后保存当前文件为备份
-                self.backup_config()
+                if self._writes_file:
+                    self.backup_config()
                 self._save_config()
         except FileNotFoundError:
             if self.backup_path.exists():
@@ -342,6 +357,14 @@ class Config(metaclass=SingletonMeta):
         # 拷贝快照后在锁外写盘，避免长时间持锁
         with self._lock:
             snapshot = self.config.model_dump()
+            if self._sync_send is not None:
+                changes = _changed_items(self._synced, snapshot)
+                self._synced = copy.deepcopy(snapshot)
+                if changes:
+                    # 在锁内发送，多个线程同时保存时对方收到的顺序才和改动顺序一致。
+                    self._sync_send(changes)
+        if not self._writes_file:
+            return
         example_yaml = self._load_default_config()
         # 从快照更新到yaml对象，保持注释不变
         example_yaml.update(snapshot)
@@ -493,6 +516,9 @@ class Config(metaclass=SingletonMeta):
         """在时间窗口内合并多次修改，只触发一次写盘。"""
         with self._lock:
             self._pending_save = True
+            if not self._writes_file:
+                # 只在 flush() 时送出：定时器可能在一组相关改动写到一半时到点，把它们拆成两次。
+                return
             # 取消已有的定时器，重新计时
             if self._save_timer is not None:
                 try:
@@ -532,7 +558,8 @@ class Config(metaclass=SingletonMeta):
                 except Exception:
                     pass
                 self._save_timer = None
-            pending = self._pending_save
+            # 不写文件的进程没有定时器，也不是每处改动都会请求保存，所以总是比较一次。
+            pending = self._pending_save or not self._writes_file
             self._pending_save = False
         if pending:
             self._save_config()
@@ -598,6 +625,39 @@ class Config(metaclass=SingletonMeta):
                 log.debug(f"{config_obj.__class__.__name__}::{key} change to: {value}", stacklevel=stacklevel)
         else:
             log.debug(f"{key} change to: {value}", stacklevel=stacklevel)  # 增加设置修改的信息
+
+    def start_sync(self, send: Callable[[ConfigChanges], None]) -> None:
+        """从现在起，每次保存时把改动交给 send，由另一个进程用 apply_changes() 应用。
+
+        不写文件的进程只在 flush() 时送出：一组相关改动后调用 flush()，
+        对方要么全部收到，要么全部没收到。
+        """
+        with self._lock:
+            self._synced = self.config.model_dump()
+            self._sync_send = send
+
+    def stop_sync(self, send: Callable[[ConfigChanges], None]) -> None:
+        """只在当前仍同步到传入的 send 时才停止，后来开始的同步不受影响。"""
+        with self._lock:
+            if self._sync_send == send:
+                self._sync_send = None
+
+    def apply_changes(self, changes: ConfigChanges) -> None:
+        """应用另一个进程发来的改动，并记为已同步，不会再发回去。"""
+        with self._lock:
+            for (*parents, key), value in changes:
+                target: Any = self.config
+                synced = self._synced
+                for name in parents:
+                    target = target[name] if isinstance(target, dict) else getattr(target, name)
+                    synced = synced[name]
+                if isinstance(target, dict):
+                    target[key] = value
+                else:
+                    setattr(target, key, value)
+                synced[key] = copy.deepcopy(value)
+            if self._writes_file:
+                self._schedule_save()
 
     def backup_config(self) -> None:
         """备份当前配置到备份目录"""

@@ -1,4 +1,5 @@
 import os
+import sys
 
 from module import (
     CONFIG_PATH,
@@ -11,7 +12,8 @@ from module import (
 from module.config.config import Config, Theme_pack_list
 from module.config.config_typing import ConfigModel, TeamSetting
 
-cfg = Config(VERSION_PATH, EXAMPLE_PATH, CONFIG_PATH)
+# 脚本子进程随时可能被结束，从加载配置起就不写 config.yaml，否则会留下写了一半的文件。
+cfg = Config(VERSION_PATH, EXAMPLE_PATH, CONFIG_PATH, writes_file=sys.argv[1:2] != ["--script-worker"])
 
 # 复制当前环境变量，以便在不修改原始环境变量的情况下进行后续操作
 cfg.env = os.environ.copy()

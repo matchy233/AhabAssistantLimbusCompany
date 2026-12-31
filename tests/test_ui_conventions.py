@@ -30,7 +30,7 @@ LEGACY_QT_TRANSLATE_NOOP_MISUSE_FILES = frozenset(
         "app/setting_interface.py",
         "app/team_setting_card.py",
         "app/tools_interface.py",
-        "app/workers/script_task.py",
+        "app/workers/script_process.py",
         "app/workers/update.py",
     }
 )

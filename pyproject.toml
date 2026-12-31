@@ -75,7 +75,7 @@ files = [
     "app/announcement_board.py",
     "app/resource_sync_coordinator.py",
     "app/workers/update.py",
-    "app/workers/script_task.py",
+    "app/workers/script_process.py",
     "app/tools/infinite_battle.py",
     "app/tools/enkephalin_assembly.py",
     "app/theme_pack_setting_interface.py",

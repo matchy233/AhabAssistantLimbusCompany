@@ -18,6 +18,7 @@ AhabAssistantLimbusCompany 将界面代码留在 `app/`，把自动化、配置�
 非界面层需要通知界面、汇报进度、翻译日志或请求停止时，只接收由 `app/` 传入的回调函数：
 
 - **进程级回调。** 在启动或主窗口初始化时注册一次。`main.py` 注册 `Logger(translator=translate_logger_message)` 和 `attach_ui_logging()`，`app/my_app.py` 注册 `screen.set_stop_callback()`，`app/farming_interface.py` 注册 `set_task_hooks(TaskHooks(...))`。
+- **主任务子进程。** `app/workers/script_process.py` 用 `main.py --script-worker` 在子进程中运行 `script_task()`，停止时直接结束子进程。界面进程注册的上述回调在子进程里不存在，子进程由 `tasks/base/script_worker.py` 注册自己的 `TaskHooks` 与 `screen` 停止回调，经管道转发回界面进程再调用。子进程不写 `config.yaml`，配置改动只在 `cfg.flush()` 时一次性交给界面进程保存。**脚本里必须同时生效的一组改动，写完后调用一次 `cfg.flush()`，中间不要调用。** 用户随时可能结束子进程，拆成两次就会出现一局镜牢只统计了一半。
 - **任务级回调。** 在创建单次运行实例时传入。`app/workers/update.py` 向 `module/update/check_update.py` 的 `update()` 传入 `on_progress`、`on_download_complete` 与 `on_download_finished`，`app/workers/resource_sync.py` 转发 `ResourceSyncService` 进度，`app/tools/` 窗口向 `tasks/tools/` 传入状态回调。
 
 未注册回调时，这些字段默认为 `None`。底层模块在脱离界面运行时不得弹框，也不得擅自终止进程。需要超时或分辨率异常中止时，由调用方自行传入停止回调。
@@ -25,7 +26,7 @@ AhabAssistantLimbusCompany 将界面代码留在 `app/`，把自动化、配置�
 ## 启动顺序与模块加载
 
 - `app/__init__.py` 不得在顶层导入 `module.config`。Python 导入任意 `app.*` 子模块都会先执行 `app/__init__.py`。如果它提前加载配置，`main.py` 导入 `app.common.log_dispatcher` 时就会在日志 handler 挂载前触发 `config.yaml` 加载，导致配置升级提示和空配置警告从 `logs/debugLog.log` 与界面日志栏同时丢失。该顺序由 `tests/test_startup_logging.py` 回归校验。
-- `main.py` 必须先完成 `SSLKEYLOGFILE` 清理、工作目录切换、Windows DPI 感知、`Logger(translator=translate_logger_message)` 与 `attach_ui_logging()`，随后再导入 `app.language_manager`、`app.my_app` 与 `module.config`。
+- `main.py` 必须先完成 `SSLKEYLOGFILE` 清理、工作目录切换、Windows DPI 感知、`Logger(translator=translate_logger_message)` 与 `attach_ui_logging()`，随后再导入 `app.language_manager`、`app.my_app` 与 `module.config`。带 `--script-worker` 参数时，必须在导入 `app.common.log_dispatcher` 之前转入 `worker_main()`，否则子进程会加载 Qt。
 - `app/tools/__init__.py` 必须保持空白。调用方按需直接导入 `app.tools.manager` 或 `app.tools.ui_style`，避免只取样式函数时级联加载全部小工具窗口与 OCR 模块。
 
 ## 翻译与打包边界

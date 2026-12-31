@@ -129,7 +129,7 @@ class Automation(metaclass=SingletonMeta):
     def reset_safety_locks(self) -> None:
         """线程被强制终止后换新锁,清除可能残留的持有状态。
 
-        仅应在 my_script_task.terminate() 等硬杀路径调用:被杀线程持有的
+        仅应在工具线程 terminate() 等硬杀路径调用:被杀线程持有的
         RLock 计数不会释放,不换锁则后续任务取锁永久阻塞。
         """
         self._input_lock = threading.RLock()
