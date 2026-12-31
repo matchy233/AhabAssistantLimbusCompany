@@ -1,10 +1,15 @@
 import atexit
 import copy
+import io
+import os
+import stat
 import sys
 import threading
+import time
+from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
-from time import localtime, strftime, time
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from ruamel.yaml import YAML, YAMLError
@@ -20,27 +25,56 @@ from utils.singletonmeta import SingletonMeta
 
 from .config_typing import ConfigModel, TeamSetting
 
+# Windows 上其他进程短暂打开目标文件时，os.replace 会抛出 PermissionError。
+_REPLACE_RETRIES = 20
+_REPLACE_RETRY_INTERVAL = 0.05
+
+
+def atomic_write_text(path: str | os.PathLike[str], text: str, encoding: str = "utf-8") -> None:
+    # 替换软链接指向的真实文件，不把软链接本身换成普通文件。
+    target = Path(path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(tmp, "w", encoding=encoding) as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        if os.name == "posix":
+            # 新文件按 umask 创建，会把含 CDK 的 0600 配置放宽成 0644。
+            with suppress(OSError):
+                os.chmod(tmp, stat.S_IMODE(target.stat().st_mode))
+        _replace_with_retry(tmp, target)
+    finally:
+        with suppress(OSError):
+            tmp.unlink()
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    for attempt in range(_REPLACE_RETRIES):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_RETRIES - 1:
+                raise
+            time.sleep(_REPLACE_RETRY_INTERVAL)
+
 
 class Config(metaclass=SingletonMeta):
     def __init__(self, version_path, example_path, config_path, backup_path: str = "config_backup"):
         self.yaml = YAML()
-        # 并发与延迟写控制
-        self._lock = threading.RLock()
-        self._save_timer = None
-        self._save_interval = 1.0  # 秒：在此时间窗口内的多次修改合并为一次写盘
-        self._pending_save = False
-        # 后台写盘线程
-        self._writer_event = threading.Event()
-        self._writer_thread = threading.Thread(target=self._writer_loop, name="ConfigWriter", daemon=True)
-        self._writer_thread.start()
+        self._condition = threading.Condition()
+        self._write_lock = threading.Lock()
+        self._save_at: float | None = None
+        self._dirty = False
 
         # 加载版本信息
         self.version = self._load_version(version_path)
-        # 用户配置文件路径
-        self.config_path = Path(config_path)
-        # example.yaml：既是带注释的模板，也是默认值的唯一来源
-        self.example_path = Path(example_path)
-        self.backup_path = Path(backup_path)
+        # 延迟写盘或退出时，工作目录可能已改变。
+        self.config_path = Path(config_path).absolute()
+        self.example_path = Path(example_path).absolute()
+        self.backup_path = Path(backup_path).absolute()
 
         # 默认值全部来自 example.yaml（单一来源）；ConfigModel 只负责类型与校验，不再硬编码默认值
         self._defaults: dict = self._load_default_config()
@@ -49,7 +83,7 @@ class Config(metaclass=SingletonMeta):
         # 加载实际配置，此方法会根据实际配置覆盖默认配置
         self._load_config()
         log.debug(f"配置文件已加载，版本号：{self.version}, 配置版本: {self.get_value('config_version', '未知')}")
-        # 进程退出前确保落盘
+        threading.Thread(target=self._writer_loop, name="ConfigWriter", daemon=True).start()
         atexit.register(self.flush)
 
     def _old_version_cfg_upgrade(self, saved_version: int, loaded_config: dict) -> None:
@@ -217,71 +251,63 @@ class Config(metaclass=SingletonMeta):
         path = path or self.config_path
         try:
             if not path.exists():
-                if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-                    if backup_files:
-                        backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
-                        log.info("配置文件不存在，存在备份配置，尝试从备份文件恢复配置")
-                        self._load_config(backup_files[0])
-                        return
-                self._save_config()
+                backup_files = self._backup_files()
+                if backup_files:
+                    log.info("配置文件不存在，存在备份配置，尝试从备份文件恢复配置")
+                    self._load_config(backup_files[0])
+                else:
+                    self._save_config()
                 return
+            # Windows 上必须先关闭读取句柄，才能原子替换原文件。
             with open(path, "r", encoding="utf-8") as file:
                 loaded_config: dict = self.yaml.load(file)
-                if loaded_config is None:
-                    log.error("读取到的设置文件为空, 请确认是否因为罕见情况丢失了数据")
-                    if self.backup_path.exists():
-                        backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-                    else:
-                        backup_files = []
-                    if backup_files:
-                        backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
-                        with open(backup_files[0], "r", encoding="utf-8") as backup_file:
-                            loaded_config = self.yaml.load(backup_file) or {}
-                        if loaded_config:
-                            log.info(f"已从最新的备份文件 {backup_files[0].name} 恢复配置")
-                        else:
-                            log.error(
-                                f"最新的备份文件 {backup_files[0].name} 无法读取到有效配置，请自行通过 {self.backup_path.name} 文件夹下其他文件恢复数据"
-                            )
-                            loaded_config = ConfigModel(**self._defaults).model_dump()
-                    else:
-                        loaded_config = ConfigModel(**self._defaults).model_dump()
-                if not isinstance(loaded_config.get("config_version", 0), int):
-                    raise TypeError("配置文件版本号不是 int 类型")
-                if loaded_config.get("config_version", 0) < self.config.config_version:
-                    saved_version = loaded_config.get("config_version", 0)
-                    loaded_config["config_version"] = self.config.config_version
-                    self._old_version_cfg_upgrade(saved_version, loaded_config)
-                # 使用更新后的配置初始化 Config 对象
-                self.config = ConfigModel(**{**self._defaults, **loaded_config})
-                queue_in_loaded_config = loaded_config.get("teams_active_queue")
-                if queue_in_loaded_config is None:
-                    normalized_queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
-                else:
-                    normalized_queue = self._normalize_team_queue(queue_in_loaded_config)
-                self._sync_legacy_team_state(normalized_queue)
-                # 成功加载后保存当前文件为备份
-                self.backup_config()
-                self._save_config()
-        except FileNotFoundError:
-            if self.backup_path.exists():
-                backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+            if loaded_config is None:
+                log.error("读取到的设置文件为空, 请确认是否因为罕见情况丢失了数据")
+                backup_files = self._backup_files()
                 if backup_files:
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
-                    log.info("配置文件不存在，尝试从备份文件恢复配置")
-                    self._load_config(backup_files[0])
-                    return
+                    with open(backup_files[0], "r", encoding="utf-8") as backup_file:
+                        loaded_config = self.yaml.load(backup_file) or {}
+                    if loaded_config:
+                        log.info(f"已从最新的备份文件 {backup_files[0].name} 恢复配置")
+                    else:
+                        log.error(
+                            f"最新的备份文件 {backup_files[0].name} 无法读取到有效配置，请自行通过 {self.backup_path.name} 文件夹下其他文件恢复数据"
+                        )
+                        loaded_config = ConfigModel(**self._defaults).model_dump()
+                else:
+                    loaded_config = ConfigModel(**self._defaults).model_dump()
+            if not isinstance(loaded_config.get("config_version", 0), int):
+                raise TypeError("配置文件版本号不是 int 类型")
+            if loaded_config.get("config_version", 0) < self.config.config_version:
+                saved_version = loaded_config.get("config_version", 0)
+                loaded_config["config_version"] = self.config.config_version
+                self._old_version_cfg_upgrade(saved_version, loaded_config)
+            # 使用更新后的配置初始化 Config 对象
+            self.config = ConfigModel(**{**self._defaults, **loaded_config})
+            queue_in_loaded_config = loaded_config.get("teams_active_queue")
+            if queue_in_loaded_config is None:
+                normalized_queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
+            else:
+                normalized_queue = self._normalize_team_queue(queue_in_loaded_config)
+            self._sync_legacy_team_state(normalized_queue)
+            # 成功加载后保存当前文件为备份
+            self.backup_config()
             self._save_config()
+        except FileNotFoundError:
+            backup_files = self._backup_files()
+            if backup_files:
+                log.info("配置文件不存在，尝试从备份文件恢复配置")
+                self._load_config(backup_files[0])
+            else:
+                self._save_config()
         except (ValidationError, ValueError, TypeError) as e:
             if path == self.config_path:
                 log.error("配置文件数据非法，尝试使用备份文件恢复配置")
                 if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+                    backup_files = self._backup_files()
                     if not backup_files:
                         log.error("备份目录下没有可用的备份文件，无法恢复配置")
                         raise
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                     for i, backup_file in enumerate(backup_files):
                         try:
                             self._load_config(backup_file)
@@ -305,11 +331,10 @@ class Config(metaclass=SingletonMeta):
             if path == self.config_path:
                 log.error("配置文件解析错误，尝试使用备份文件恢复配置")
                 if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+                    backup_files = self._backup_files()
                     if not backup_files:
                         log.error("备份目录下没有可用的备份文件，无法恢复配置")
                         raise
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                     for i, backup_file in enumerate(backup_files):
                         try:
                             self._load_config(backup_file)
@@ -331,17 +356,39 @@ class Config(metaclass=SingletonMeta):
             log.error(f"配置文件{path}加载错误: {e}", exc_info=True)
             raise
 
-    def _save_config(self) -> None:
-        """保存到配置文件（立即写盘）"""
-        # 拷贝快照后在锁外写盘，避免长时间持锁
-        with self._lock:
-            snapshot = self.config.model_dump()
-        example_yaml = self._load_default_config()
-        # 从快照更新到yaml对象，保持注释不变
-        example_yaml.update(snapshot)
+    def _save_config(self, mode: Literal["instant", "flush", "scheduled"] = "instant") -> None:
+        # flush 必须等正在写的快照完成，才能判断是否还要补写。
+        with self._write_lock:
+            with self._condition:
+                if mode == "flush" and not self._dirty:
+                    return
+                # 等待写锁时，用户可能又改了配置，或已经手动保存。
+                if mode == "scheduled" and (self._save_at is None or self._save_at > time.monotonic()):
+                    return
+                self._save_at = None
+                self._dirty = True
+                snapshot = self.config.model_dump()
 
-        with open(self.config_path, "w", encoding="utf-8") as file:
-            self.yaml.dump(example_yaml, file)
+            # 保留模板注释，不能将用户设置写回默认值。
+            example_yaml = copy.deepcopy(self._defaults)
+            example_yaml.update(snapshot)
+            atomic_write_text(self.config_path, self._dump_yaml(example_yaml))
+
+            with self._condition:
+                # 失败时保留待保存状态，成功时只清除本次快照包含的修改。
+                self._dirty = self._save_at is not None
+
+    def _dump_yaml(self, data: Any) -> str:
+        buffer = io.StringIO()
+        self.yaml.dump(data, buffer)
+        return buffer.getvalue()
+
+    def _backup_files(self) -> list[Path]:
+        """备份目录下的 .yaml 文件，从新到旧排列"""
+        if not self.backup_path.exists():
+            return []
+        files = (f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml")
+        return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
     def get_value(self, key: str, default: Any = None, *, config_obj: Optional[BaseModel] = None) -> Any:
         """获取配置项的值, 如果是可变对象，则返回其指针"""
@@ -476,72 +523,37 @@ class Config(metaclass=SingletonMeta):
 
     def set_value(self, key: str, value: Any, *, config_obj: Optional[BaseModel | dict] = None) -> bool:
         """设置配置项的值并延迟保存"""
-        with self._lock:
-            self.unsaved_set_value(key, value, config_obj=config_obj, stacklevel=3)
-
-            # 安排一次延迟保存
-            self._schedule_save()
+        with self._condition:
+            if not self.unsaved_set_value(key, value, config_obj=config_obj, stacklevel=3):
+                return False
+            self.save()
         return True
 
-    def _schedule_save(self) -> None:
-        """在时间窗口内合并多次修改，只触发一次写盘。"""
-        with self._lock:
-            self._pending_save = True
-            # 取消已有的定时器，重新计时
-            if self._save_timer is not None:
-                try:
-                    self._save_timer.cancel()
-                except Exception:
-                    pass
-            self._save_timer = threading.Timer(self._save_interval, self._flush_save)
-            self._save_timer.daemon = True
-            self._save_timer.start()
-
     def save(self, instant: bool = False) -> None:
-        """公开方法：请求一次保存
-
-        Args:
-            instant (bool): 是否立即保存（跳过延迟机制, 但会阻塞线程）
-        """
         if instant:
             self._save_config()
-        else:
-            self._schedule_save()
-
-    def _flush_save(self) -> None:
-        """定时器回调：触发一次后台写盘信号。"""
-        with self._lock:
-            if not self._pending_save:
-                return
-            self._pending_save = False
-            self._save_timer = None
-            self._writer_event.set()
+            return
+        with self._condition:
+            self._dirty = True
+            self._save_at = time.monotonic() + 1.0
+            self._condition.notify()
 
     def flush(self) -> None:
-        """立即将挂起的更改写入磁盘。"""
-        with self._lock:
-            if self._save_timer is not None:
-                try:
-                    self._save_timer.cancel()
-                except Exception:
-                    pass
-                self._save_timer = None
-            pending = self._pending_save
-            self._pending_save = False
-        if pending:
-            self._save_config()
+        self._save_config("flush")
 
     def _writer_loop(self) -> None:
-        """后台写盘线程：收到事件后把当前config写入文件"""
         while True:
-            self._writer_event.wait()
+            with self._condition:
+                while self._save_at is None:
+                    self._condition.wait()
+                remaining = self._save_at - time.monotonic()
+                if remaining > 0:
+                    self._condition.wait(remaining)
+                    continue
             try:
-                self._save_config()
+                self._save_config("scheduled")
             except Exception as e:
                 log.error(f"配置保存失败，错误信息：{e}")
-
-            # 等待下一次
-            self._writer_event.clear()
 
     def just_load_config(self, path: Optional[Path | str] = None) -> None:
         """仅加载配置文件，不保存"""
@@ -558,69 +570,57 @@ class Config(metaclass=SingletonMeta):
                     normalized_queue = self._normalize_team_queue(queue_in_loaded_config)
                 self._sync_legacy_team_state(normalized_queue)
         except FileNotFoundError:
-            self._schedule_save()
+            self.save()
         except Exception as e:
             sys.exit(f"配置文件{path}加载错误: {e}")
 
     def unsaved_set_value(
         self, key: str, value: Any, *, config_obj: Optional[BaseModel | dict] = None, stacklevel: int = 2
-    ) -> None:
-        """仅设置配置项的值 不保存"""
+    ) -> bool:
+        """仅设置配置项的值 不保存。
+
+        写入模型字段时按字段类型校验（宽松模式，"150" 会转成 150）；字段不存在或校验失败时
+        记录日志、保持原值并返回 False。
+        """
         if self.config is None:
             self.just_load_config()
         if isinstance(value, (list, dict, set)):
             value = copy.deepcopy(value)
-        if isinstance(config_obj, BaseModel):
-            setattr(config_obj, key, value)
-        elif isinstance(config_obj, dict):
+        if isinstance(config_obj, dict):
             config_obj[key] = value
         else:
-            setattr(self.config, key, value)
+            target = config_obj if isinstance(config_obj, BaseModel) else self.config
+            if key not in type(target).model_fields:
+                log.error(f"拒绝写入设置 {key}: {type(target).__name__} 没有这个字段", stacklevel=stacklevel)
+                return False
+            try:
+                setattr(target, key, value)
+            except ValidationError as e:
+                # 错误详情不带输入值，避免把 cdk 等敏感值写进日志
+                reasons = [err["msg"] for err in e.errors(include_url=False, include_input=False)]
+                log.error(f"拒绝写入设置 {type(target).__name__}::{key}: {reasons}", stacklevel=stacklevel)
+                return False
 
-        # 防止 cdk 泄露
-        if key == "mirrorchyan_cdk":
-            value = "已加密"
-        if config_obj:
-            if isinstance(config_obj, dict):
-                value_obj: BaseModel | None | Any = config_obj.get(key, None)
-                if isinstance(value_obj, BaseModel):
-                    cls = value_obj.__class__.__name__
-                else:
-                    cls = "None"
-                log.debug(f"{cls}::{key} change to: {value}", stacklevel=stacklevel)
-            else:
-                log.debug(f"{config_obj.__class__.__name__}::{key} change to: {value}", stacklevel=stacklevel)
-        else:
-            log.debug(f"{key} change to: {value}", stacklevel=stacklevel)  # 增加设置修改的信息
+        shown = "已加密" if key == "mirrorchyan_cdk" else value  # 防止 cdk 泄露
+        owner = f"{type(config_obj).__name__}::" if config_obj is not None else ""
+        log.debug(f"{owner}{key} change to: {shown}", stacklevel=stacklevel)
+        return True
 
     def backup_config(self) -> None:
         """备份当前配置到备份目录"""
-        if not self.backup_path.exists():
-            self.backup_path.mkdir(parents=True, exist_ok=True)
-        now_time = localtime(time())
-        files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-        if files:
-            files.sort(key=lambda f: f.stat().st_birthtime)
-            # 确保上次保存的文件日期不同于今天，避免重复备份
-            latest_time = localtime(files[-1].stat().st_birthtime)
-            if latest_time.tm_mday != now_time.tm_mday:
-                backup_file = self.backup_path / f"config_{strftime('%Y%m%d_%H%M%S', now_time)}.yaml"
-                with open(backup_file, "w", encoding="utf-8") as f:
-                    self.yaml.dump(self.config.model_dump(), f)
-            # 删除旧备份文件，保留最近的10个
-            files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-            files.sort(key=lambda f: f.stat().st_birthtime)
-            while len(files) > 10:
-                try:
-                    files[0].unlink()
-                    files.pop(0)
-                except Exception as e:
-                    log.error(f"删除旧备份文件 {files[0]} 失败: {e}")
-                    break
-        else:
-            backup_file = self.backup_path / f"config_{strftime('%Y%m%d_%H%M%S', now_time)}.yaml"
-            with open(backup_file, "w", encoding="utf-8") as f:
-                self.yaml.dump(self.config.model_dump(), f)
+        self.backup_path.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        files = self._backup_files()
+        if files and datetime.fromtimestamp(files[0].stat().st_mtime).date() == now.date():
+            return
+        backup_file = self.backup_path / f"config_{now:%Y%m%d_%H%M%S}.yaml"
+        atomic_write_text(backup_file, self._dump_yaml(self.config.model_dump()))
+        # 删除旧备份文件，保留最近的10个
+        for stale in self._backup_files()[10:]:
+            try:
+                stale.unlink()
+            except Exception as e:
+                log.error(f"删除旧备份文件 {stale} 失败: {e}")
 
     def unsaved_del_key(self, key: str, *, config_obj: Optional[BaseModel | dict] = None) -> None:
         """仅删除配置项 不保存"""
@@ -637,7 +637,7 @@ class Config(metaclass=SingletonMeta):
     def del_key(self, key: str, *, config_obj: Optional[BaseModel | dict] = None) -> None:
         """删除配置项并保存"""
         self.unsaved_del_key(key, config_obj=config_obj)
-        self._schedule_save()
+        self.save()
 
     def __getitem__(self, key: str):
         """通过键名访问配置项的值"""
