@@ -6,6 +6,7 @@ import numpy as np
 
 from module.automation import auto
 from module.config import TeamSetting, cfg
+from module.config.run_config import RunConfig
 from module.decorator.decorator import begin_and_finish_time_log
 from module.logger import log
 from module.my_error.my_error import (
@@ -46,13 +47,23 @@ def to_log_with_time(msg, elapsed_time):
 
 
 class Mirror:
-    def __init__(self, team_setting: TeamSetting, team_num: int):
+    def __init__(self, team_setting: TeamSetting, team_num: int, run: RunConfig | None = None, *, hard_mode: bool):
+        """hard_mode 由调用方按本轮运行决定；队伍设置、局内决策和结算相关的开关都读开始时的快照
+        （team_setting 的深拷贝与本轮 run），运行中改设置不影响这一局。
+
+        run 为 None 时按当前设置取快照。
+        """
+        if run is None:
+            run = RunConfig.capture(cfg)
         team_setting = team_setting.model_copy(deep=True)  # 避免修改原始配置
+        self.team_setting = team_setting
+        self._run = run
         self.logger = log
+        self.team_setting = team_setting
         self.team_order = team_num
         self.sinner_team = team_setting.sinner_order  # 选择的罪人序列
         self.team_number = team_setting.team_number  # 选择的编队名
-        self.shop = Shop(team_setting)
+        self.shop = Shop(team_setting, not_skip_whitegossypium=run.not_skip_whitegossypium)
         self.system = all_systems[team_setting.team_system]  # 选择的体系
         self.avoid_skill_3 = team_setting.avoid_skill_3  # 是否避免使用3技能
         self.prioritize_skill_3 = team_setting.prioritize_skill_3  # 是否优先使用3技能
@@ -84,12 +95,15 @@ class Mirror:
         )
         self.solo_formation_attempts = 0
 
-        self.start_time = time.time()
         self.first_battle = True  # 判断是否首次进入战斗，如果是则重新配队
-        self.hard_mode = cfg.hard_mirror
+        self.hard_mode = hard_mode
+        self.no_weekly_bonuses = bool(run.no_weekly_bonuses)
+        self.save_rewards = run.save_rewards
+        self.single_bonuses = run.hard_mirror_single_bonuses
         self.hard_reward_eligible = self.hard_mode  # 第一层是否以困难模式进行
         self.use_custom_theme_pack_weight = team_setting.use_custom_theme_pack_weight  # 是否启用自定义主题包权重
         # 统计时间
+        self.run_start_time = 0.0
         self.find_road_total_time = 0
         self.battle_total_time = 0
         self.shop_total_time = 0
@@ -103,11 +117,16 @@ class Mirror:
         self.floor_detect_failed = False  # 本层楼层识别已失败，进入新的层前不再重试，避免持续失败带来的卡死
         self.LOOP_COUNT = 250
 
-        self.mirror_map = MirrorMap(hard_mode=self.hard_mode)
+        self.mirror_map = MirrorMap(hard_mode=self.hard_mode, keyboard_navigation=run.mirror_keyboard_navigation)
 
         self.pass_coins = None
 
         self.bequest_from_the_previous_game = False
+
+    @property
+    def saves_hard_rewards(self) -> bool:
+        """结算时是否保存困牢奖励不领：第一层以困难模式进行，且本轮快照开启了 save_rewards"""
+        return self.hard_reward_eligible and self.save_rewards
 
     def _time_call(self, fn, *args, **kwargs):
         """调用 fn 并返回 (result, elapsed_time)，用于显式计时替代装饰器返回值。"""
@@ -229,7 +248,7 @@ class Mirror:
 
     def run(self):
         # 本次运行的开始时间
-        run_start_time = time.time()
+        self.run_start_time = time.time()
 
         if auto.click_element("home/drive_assets.png") or auto.find_element("home/window_assets.png"):
             sleep(0.5)
@@ -253,7 +272,7 @@ class Mirror:
 
             retry()
 
-            if cfg.floor_3_exit and self.floor >= 4:
+            if self._run.floor_3_exit and self.floor >= 4:
                 if auto.click_element("mirror/road_in_mir/towindow&forfeit_confirm_assets.png"):
                     break
                 if auto.click_element("mirror/road_in_mir/forfeit_assets.png"):
@@ -310,7 +329,14 @@ class Mirror:
                     if self.floor > 0:
                         self._enter_hard_mode_if_needed()
                         switch_theme_pack_difficulty(self.hard_mode)
-                select_theme_pack(self.hard_mode, self.floor, self.team_order, self.use_custom_theme_pack_weight)
+                select_theme_pack(
+                    self.hard_mode,
+                    self.floor,
+                    self.team_order,
+                    self.use_custom_theme_pack_weight,
+                    select_event_pack=self._run.select_event_pack,
+                    skip_event_pack=self._run.skip_event_pack,
+                )
                 if self.re_formation_each_floor:
                     self.first_battle = True
                 if new_floor:
@@ -327,7 +353,7 @@ class Mirror:
 
             # 中途启动时从脚本启动时刻计时；准备页面会清除此记录，等卡包页开始完整计时。
             if self.current_floor_start_time is None and not preparing:
-                self.current_floor_start_time = run_start_time
+                self.current_floor_start_time = self.run_start_time
 
             # 遇到选择增益事件（少见）
             if auto.click_element("mirror/road_in_mir/event_effect_button.png", threshold=0.75):
@@ -357,7 +383,7 @@ class Mirror:
                     self.floor_detect_failed = self.floor == 0
                     self.mirror_map.refresh_floor(self.floor)
 
-                if cfg.floor_3_exit and self.floor >= 4:
+                if self._run.floor_3_exit and self.floor >= 4:
                     continue
 
                 while auto.take_screenshot() is None:
@@ -406,7 +432,7 @@ class Mirror:
                     continue
                 # 如果未开启战斗直至全灭，则检测罪人幸存人数是否少于10人
                 if (
-                    not cfg.fight_to_last_man
+                    not self._run.fight_to_last_man
                     and not self.defense_for_solo
                     and not (
                         auto.find_element("teams/12_sinner_live_assets.png", threshold=0.75)
@@ -581,7 +607,7 @@ class Mirror:
             if (
                 not auto.find_element("mirror/claim_reward/complete_mirror_100%_assets.png")
                 and failed is None
-                and cfg.floor_3_exit is False
+                and self._run.floor_3_exit is False
             ):
                 failed = True
             if auto.find_element("mirror/claim_reward/complete_mirror_100%_assets.png") or auto.find_element(
@@ -619,7 +645,7 @@ class Mirror:
                 ):
                     continue
             else:
-                if self.hard_reward_eligible and cfg.save_rewards:
+                if self.saves_hard_rewards:
                     auto.click_element("mirror/claim_reward/claim_rewards_assets.png")
                     sleep(1)
                     pos = auto.find_element(
@@ -632,7 +658,7 @@ class Mirror:
                     continue
                 elif auto.click_element("mirror/claim_reward/claim_rewards_assets.png"):
                     sleep(1)
-                    if cfg.no_weekly_bonuses:
+                    if self.no_weekly_bonuses:
                         bonuses = auto.find_element(
                             "mirror/claim_reward/weekly_bonuses.png",
                             find_type="image_with_multiple_targets",
@@ -642,7 +668,7 @@ class Mirror:
                             for _ in range(len(bonuses)):
                                 position = bonuses.pop(-1)
                                 auto.mouse_click(position[0], position[1])
-                    if cfg.hard_mirror_single_bonuses:
+                    if self.single_bonuses:
                         log.debug("开启了困牢单次领取奖励，如果存在多次奖励，则将单次领取")
                         sleep(1)
                         bonuses = auto.find_element(
@@ -739,63 +765,13 @@ class Mirror:
             return False
         # 计时结束
         end_time = time.time()
-        elapsed_time = end_time - run_start_time
+        elapsed_time = end_time - self.run_start_time
 
-        if self.theme_pack_timing_start_count == 5:  # 五层都从卡包页开始计时，才更新完整一轮的耗时历史。
-            team = cfg.config.teams.get(f"{self.team_order}")
-            if team:
-                team_history = {
-                    "total_mirror_time_hard": team.total_mirror_time_hard,
-                    "mirror_hard_count": team.mirror_hard_count,
-                    "total_mirror_time_normal": team.total_mirror_time_normal,
-                    "mirror_normal_count": team.mirror_normal_count,
-                }
-            else:
-                team_history = {}
-
-            def calculate_time(time_list, elapsed_time, count):
-                """计算新的平均时间"""
-                total_avr = time_list[0] if len(time_list) > 0 else 0
-                last_five = time_list[1] if len(time_list) > 1 else 0
-                last_ten = time_list[2] if len(time_list) > 2 else 0
-
-                total_time = total_avr * count + elapsed_time
-                total_five = last_five * min(count, 4) + elapsed_time
-                total_ten = last_ten * min(count, 9) + elapsed_time
-
-                total_avr = total_time / (count + 1)
-                last_five = total_five / min(count + 1, 5)
-                last_ten = total_ten / min(count + 1, 10)
-                return [total_avr, last_five, last_ten]
-
-            if self.hard_reward_eligible:
-                team_total_battle_time_hard = team_history.get("total_mirror_time_hard", [0.0, 0.0, 0.0])
-                team_total_battle_count = team_history.get("mirror_hard_count", 0)
-                team_history["total_mirror_time_hard"] = calculate_time(
-                    team_total_battle_time_hard, elapsed_time, team_total_battle_count
-                )
-                team_total_battle_count += 1
-                team_history["mirror_hard_count"] = team_total_battle_count
-            else:
-                team_total_battle_time_normal = team_history.get("total_mirror_time_normal", [0.0, 0.0, 0.0])
-                team_total_battle_count = team_history.get("mirror_normal_count", 0)
-                team_history["total_mirror_time_normal"] = calculate_time(
-                    team_total_battle_time_normal, elapsed_time, team_total_battle_count
-                )
-                team_total_battle_count += 1
-                team_history["mirror_normal_count"] = team_total_battle_count
-            if team:
-                team.total_mirror_time_hard = team_history.get("total_mirror_time_hard", [0.0, 0.0, 0.0])
-                team.mirror_hard_count = team_history.get("mirror_hard_count", 0)
-                team.total_mirror_time_normal = team_history.get("total_mirror_time_normal", [0.0, 0.0, 0.0])
-                team.mirror_normal_count = team_history.get("mirror_normal_count", 0)
-            else:
-                log.warning(f"无法找到编队{self.team_number}的历史记录，无法更新数据")
-            log.debug(team_history)
+        self._record_run("completed", elapsed_time if self.theme_pack_timing_start_count == 5 else None)
 
         # 从领奖页中途启动时，同样输出启动后这一段不完整的耗时。
         if self.current_floor_start_time is None:
-            self.current_floor_start_time = run_start_time
+            self.current_floor_start_time = self.run_start_time
         self._log_floor_time(end_time, self.floor)
 
         # 输出战斗总时间
@@ -1149,9 +1125,8 @@ class Mirror:
                 log.error("无法寻得队伍")
                 raise unableToFindTeamError("无法寻得队伍，请检查队伍名称是否为默认名称")
         # 加载编队码（如果启用）
-        team_setting = cfg.config.teams.get(str(self.team_order))
-        if team_setting and team_setting.use_team_code and team_setting.team_code:
-            if not load_team_code_in_game(team_setting.team_code):
+        if self.team_setting.use_team_code and self.team_setting.team_code:
+            if not load_team_code_in_game(self.team_setting.team_code):
                 log.warning("编队码加载失败，继续使用当前队伍配置")
         loop_count = 30
         auto.model = "clam"
@@ -1188,8 +1163,8 @@ class Mirror:
 
     @begin_and_finish_time_log(task_name="镜牢寻路")
     def search_road(self):
-        if cfg.mirror_keyboard_simple_pathfinding:
-            if search_road_simple_keyboard():
+        if self._run.mirror_keyboard_simple_pathfinding:
+            if search_road_simple_keyboard(keyboard_navigation=self._run.mirror_keyboard_navigation):
                 return True
             log.debug("简单键盘寻路失败，回退到常规寻路")
 
@@ -1216,7 +1191,7 @@ class Mirror:
                 if retry() is False:
                     return False
             for _ in range(3):
-                if cfg.background_click:
+                if self._run.background_click:
                     continue
                 while auto.take_screenshot() is None:
                     continue
@@ -1261,6 +1236,16 @@ class Mirror:
             if retry() is False:
                 return False
 
+    def _record_run(self, result, elapsed):
+        cfg.mirror_runs.record_run(
+            team_id=self.team_setting.id,
+            team_name=self.team_setting.remark_name or f"编队{self.team_order}",
+            hard=self.hard_reward_eligible,
+            result=result,
+            elapsed=elapsed,
+            app_version=cfg.version,
+        )
+
     def re_start(self):
         while True:
             # 自动截图
@@ -1279,11 +1264,11 @@ class Mirror:
             time.sleep(1)
             if retry() is False:
                 return False
-        # TODO耗时
-        msg = f"满 身 疮 痍 ！ 重 开 ！此次战败耗时{time.time() - self.start_time}"
-        log.info(msg)
+        elapsed = time.time() - self.run_start_time
+        self._record_run("defeated", elapsed)
+        log.info(f"满 身 疮 痍 ！ 重 开 ！此次战败耗时{elapsed}")
         self.first_battle = True
-        self.start_time = time.time()
+        self.run_start_time = time.time()
         self.solo_formation_attempts = 0
         if self.defense_for_solo:
             # re_start 会复用当前 Mirror，新的镜牢需要重新献祭，不能沿用已耗尽的回合数。
@@ -1472,7 +1457,7 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
+                        if not self._run.not_skip_whitegossypium:
                             ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
                             if isinstance(ocr_result, list):
                                 if len(ocr_result) >= 2:
@@ -1500,7 +1485,7 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
+                        if not self._run.not_skip_whitegossypium:
                             ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
                             if isinstance(ocr_result, list):
                                 if len(ocr_result) >= 2:
@@ -1537,7 +1522,7 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
+                        if not self._run.not_skip_whitegossypium:
                             ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
                             if ocr_result:
                                 continue
@@ -1633,7 +1618,7 @@ class Mirror:
                 model="clam",
             ):
                 continue
-            if self.hard_reward_eligible and cfg.save_rewards:
+            if self.saves_hard_rewards:
                 auto.click_element("mirror/claim_reward/claim_rewards_assets.png")
                 sleep(1)
                 pos = auto.find_element(
@@ -1646,7 +1631,7 @@ class Mirror:
                 continue
             elif auto.click_element("mirror/claim_reward/claim_rewards_assets.png"):
                 sleep(1)
-                if cfg.no_weekly_bonuses:
+                if self.no_weekly_bonuses:
                     bonuses = auto.find_element(
                         "mirror/claim_reward/weekly_bonuses.png",
                         find_type="image_with_multiple_targets",
@@ -1656,7 +1641,7 @@ class Mirror:
                         for _ in range(len(bonuses)):
                             position = bonuses.pop(-1)
                             auto.mouse_click(position[0], position[1])
-                if cfg.hard_mirror_single_bonuses:
+                if self.single_bonuses:
                     bonuses = auto.find_element(
                         "mirror/claim_reward/weekly_bonuses.png",
                         find_type="image_with_multiple_targets",

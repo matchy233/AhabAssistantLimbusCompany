@@ -25,6 +25,8 @@ dist_release
 build.bat
 config_backup
 config.yaml*
+mirror_runs.jsonl*
+runtime_state.yaml*
 theme_pack_list.yaml
 /theme_pack_weight/
 logs

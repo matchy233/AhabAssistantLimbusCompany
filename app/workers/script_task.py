@@ -8,6 +8,7 @@ from app import mediator
 from app.windows_toast import TemplateToast, send_toast
 from module.automation import auto
 from module.config import cfg
+from module.config.run_config import RunConfig
 from module.logger import log
 from module.my_error.my_error import (
     backMainWinError,
@@ -31,8 +32,12 @@ def _on_hdr_warning(acknowledged: Event) -> None:
     mediator.hdr_warning.emit(acknowledged)
 
 
-def _on_mirror_progress(finished: int, remaining: int) -> None:
-    mediator.mirror_signal.emit(finished, remaining)
+def _on_mirror_progress(finished: int, remaining: int, hard: bool) -> None:
+    mediator.mirror_signal.emit(finished, remaining, hard)
+
+
+def _on_teams_order_changed() -> None:
+    mediator.refresh_teams_order.emit()
 
 
 def _on_mirror_finished() -> None:
@@ -59,6 +64,7 @@ def create_ui_task_hooks() -> TaskHooks:
     return TaskHooks(
         on_hdr_warning=_on_hdr_warning,
         on_mirror_progress=_on_mirror_progress,
+        on_teams_order_changed=_on_teams_order_changed,
         on_mirror_finished=_on_mirror_finished,
         on_task_completed=_on_task_completed,
         on_enkephalin_stall=_on_enkephalin_stall,
@@ -66,9 +72,11 @@ def create_ui_task_hooks() -> TaskHooks:
 
 
 class my_script_task(QThread):
-    def __init__(self, hooks: TaskHooks | None = None):
+    def __init__(self, run_config: RunConfig | None = None, hooks: TaskHooks | None = None):
         super().__init__()
         self.mutex = QMutex()
+        # 本轮运行的快照；None 时在线程开始执行时按主界面当前设置取快照
+        self.run_config = run_config
         self._hooks = hooks or create_ui_task_hooks()
 
     def run(self):
@@ -104,11 +112,12 @@ class my_script_task(QThread):
         auto.reset_safety_locks()
 
     def _run(self):
-        keep_awake_enabled = bool(cfg.get_value("experimental_keep_screen_awake", False))
+        run = self.run_config if self.run_config is not None else RunConfig.capture(cfg, source="manual")
+        keep_awake_enabled = bool(run.experimental_keep_screen_awake)
         try:
             if keep_awake_enabled:
                 apply_power_keep_awake(True)
-            ret = script_task(hooks=self._hooks)
+            ret = script_task(run, hooks=self._hooks)
             if ret == 0:
                 mediator.kill_signal.emit()
         finally:

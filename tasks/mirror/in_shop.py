@@ -14,7 +14,8 @@ from utils.image_utils import ImageUtils
 
 
 class Shop:
-    def __init__(self, team_setting: TeamSetting):
+    def __init__(self, team_setting: TeamSetting, *, not_skip_whitegossypium: bool):
+        self.not_skip_whitegossypium = not_skip_whitegossypium
         self.system = all_systems[team_setting.team_system]  # 队伍体系
         self.sinner_team = team_setting.sinner_order  # 选择的罪人序列
         # 获取舍弃的饰品体系列表
@@ -233,7 +234,7 @@ class Shop:
                     sleep(1)
                     while auto.take_screenshot() is None:
                         continue
-                    if self.system == "bleed" and not cfg.not_skip_whitegossypium:
+                    if self.system == "bleed" and not self.not_skip_whitegossypium:
                         if auto.find_language_text("白棉花", ["white", "gossypium"], all_text=True):
                             auto.mouse_click_blank(times=2)
                         sleep(1)
@@ -248,7 +249,9 @@ class Shop:
                         auto.mouse_click_blank(times=3)
                         continue
                     else:
-                        if auto.click_element("mirror/road_in_mir/ego_gift_get_confirm_assets.png",take_screenshot=True):
+                        if auto.click_element(
+                            "mirror/road_in_mir/ego_gift_get_confirm_assets.png", take_screenshot=True
+                        ):
                             sleep(0.5)
                         auto.mouse_click_blank(times=3)
                         sleep(1)
@@ -267,7 +270,7 @@ class Shop:
                         sleep(1)
                         while auto.take_screenshot() is None:
                             continue
-                        if self.system == "bleed" and not cfg.not_skip_whitegossypium:
+                        if self.system == "bleed" and not self.not_skip_whitegossypium:
                             if auto.find_language_text("白棉花", ["white", "gossypium"], all_text=True):
                                 auto.mouse_click_blank(times=2)
                             sleep(1)
@@ -282,7 +285,9 @@ class Shop:
                             auto.mouse_click_blank(times=3)
                             continue
                         else:
-                            if auto.click_element("mirror/road_in_mir/ego_gift_get_confirm_assets.png",take_screenshot=True):
+                            if auto.click_element(
+                                "mirror/road_in_mir/ego_gift_get_confirm_assets.png", take_screenshot=True
+                            ):
                                 sleep(0.5)
                             auto.mouse_click_blank(times=3)
                             sleep(1)
@@ -1027,11 +1032,7 @@ class Shop:
             right = int(round(_ENHANCE_SCAN_REGION_REL["right"] * width))
             bottom = int(round(_ENHANCE_SCAN_REGION_REL["bottom"] * height))
 
-            return [
-                point
-                for point in points
-                if left <= int(point[0]) <= right and top <= int(point[1]) <= bottom
-            ]
+            return [point for point in points if left <= int(point[0]) <= right and top <= int(point[1]) <= bottom]
 
         def check_enhanced(pos):
             for p in self.enhance_gifts_list:

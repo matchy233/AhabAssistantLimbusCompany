@@ -276,15 +276,6 @@
         <translation>Use Hard Mode*</translation>
     </message>
     <message>
-        <location filename="../app/page_card.py" line="436"/>
-        <source>仅本次运行期间有效，重启AALC后失效
-右键可设置为永久生效
-注: 自动困牢会关闭本功能</source>
-        <translation>Applies until AALC restarts.
-Right-click to save this setting as the default.
-Auto Hard Mode disables this option.</translation>
-    </message>
-    <message>
         <location filename="../app/page_card.py" line="442"/>
         <source>不使用每周加成*</source>
         <translation>Skip Weekly Bonus*</translation>

@@ -51,7 +51,7 @@ from app.base_tools import BaseCheckBox, BaseComboBox
 from app.common.ui_config import get_theme_aware_text_browser_qss
 from app.language_manager import LanguageManager
 from app.widget.custom_segmented_widget import CustomSegmentedWidget
-from module.config import TeamSetting, cfg, theme_list
+from module.config import cfg, theme_list
 from module.config.team_import_export import apply_team_settings, import_team_settings
 from module.help_links import OpenExternal, ScrollTo, ShowDoc, resolve_help_link
 from module.logger import log
@@ -416,6 +416,7 @@ class PageMirror(PageCard):
         self.refresh()
         self.bar = None
         self.bar_layout = None
+        self._bar_hard = False
         self.connect_mediator()
         self.retranslateUi()
 
@@ -442,7 +443,7 @@ class PageMirror(PageCard):
             center=False,
             tips=QT_TRANSLATE_NOOP(
                 "BaseCheckBox",
-                "仅本次运行期间有效，重启AALC后失效\n右键可设置为永久生效\n注: 自动困牢会关闭本功能",
+                "仅本次运行期间有效，重启AALC后失效\n右键可设置为永久生效",
             ),
             temporary=True,
         )
@@ -525,9 +526,7 @@ class PageMirror(PageCard):
             center=False,
         )
 
-        self.mirror_keyboard_navigation.check_box.toggled.connect(
-            self._on_keyboard_navigation_toggled
-        )
+        self.mirror_keyboard_navigation.check_box.toggled.connect(self._on_keyboard_navigation_toggled)
         self._on_keyboard_navigation_toggled(cfg.mirror_keyboard_navigation)
 
     def _on_keyboard_navigation_toggled(self, checked: bool):
@@ -557,7 +556,13 @@ class PageMirror(PageCard):
 
         self.card_layout.insertWidget(self.card_layout.count() - 1, self.mirror_count)
 
-    def _create_mirror_bar(self, current: int, total: int) -> TextProgressBar:
+    def _mirror_bar_text(self, hard: bool) -> str:
+        # 难度由任务按本轮快照和自动困牢次数算出后随信号传来，不读全局 cfg.hard_mirror（定时任务、自动困牢都不改它）
+        if hard:
+            return self.tr("镜 牢 进 度 ( 困 难 ) ")
+        return self.tr("镜 牢 进 度 ( 普 通 ) ")
+
+    def _create_mirror_bar(self, current: int, total: int, hard: bool) -> TextProgressBar:
         """创建进度条"""
         bar = TextProgressBar(self)
         self.bar_layout = QVBoxLayout()
@@ -572,10 +577,7 @@ class PageMirror(PageCard):
         self.card_layout.insertLayout(1, self.bar_layout)
 
         QT_TRANSLATE_NOOP("PageCard", "镜 牢 进 度 ")
-        if cfg.hard_mirror:
-            text = self.tr("镜 牢 进 度 ( 困 难 ) ")
-        else:
-            text = self.tr("镜 牢 进 度 ( 普 通 ) ")
+        text = self._mirror_bar_text(hard)
 
         if total >= 9000:
             bar.setFormat(f"{text}: %v / ∞")
@@ -588,13 +590,11 @@ class PageMirror(PageCard):
 
         return bar
 
-    def update_mirror_bar(self, current: int, total: int):
+    def update_mirror_bar(self, current: int, total: int, hard: bool):
         """更新进度条 若不存在则新建"""
+        self._bar_hard = hard
         if self.bar is not None:
-            if cfg.hard_mirror:
-                text = self.tr("镜 牢 进 度 ( 困 难 ) ")
-            else:
-                text = self.tr("镜 牢 进 度 ( 普 通 ) ")
+            text = self._mirror_bar_text(hard)
             if total > self.bar.maximum() and total > 0:
                 self.bar.setRange(0, total)
             self.bar.setValue(current)
@@ -612,13 +612,13 @@ class PageMirror(PageCard):
                 self.bar.setUseAni(True)
                 self.bar.setFormat(f"{text}: %v / %m")
         else:
-            self.bar = self._create_mirror_bar(current, total)
+            self.bar = self._create_mirror_bar(current, total, hard)
 
     def destroy_mirror_bar(self):
         """销毁进度条"""
         if self.bar is not None:
             log.info(
-                f"已完成{'困难镜牢' if cfg.hard_mirror else '普通镜牢'}进度 {self.bar.value() if self.bar.maximum() < 9000 else self.bar.specialValue} / {self.bar.maximum()}"
+                f"已完成{'困难镜牢' if self._bar_hard else '普通镜牢'}进度 {self.bar.value() if self.bar.maximum() < 9000 else self.bar.specialValue} / {self.bar.maximum()}"
             )
             self.bar.deleteLater()
             self.bar = None
@@ -628,44 +628,26 @@ class PageMirror(PageCard):
 
     def get_setting(self):
         team_toggle_button_group.clear()
-        cfg.normalize_and_sync_team_state(persist=False)
         self.page_general.setUpdatesEnabled(False)
         try:
             for i in range(1, 21):
                 if self.findChild(MirrorTeamCombination, f"team_{i}") is not None:
                     self.remove_team_card(f"team_{i}")
                 if cfg.config.teams.get(f"{i}", None) is not None:
-                    self.vbox_general.insertWidget(
-                        self.vbox_general.count() - 1,
-                        MirrorTeamCombination(i, f"the_team_{i}", f"编队{i}", None, f"team{i}_setting"),
-                    )
+                    card = MirrorTeamCombination(i, f"the_team_{i}", f"编队{i}", None, f"team{i}_setting")
+                    card.retranslateUi()
+                    self.vbox_general.insertWidget(self.vbox_general.count() - 1, card)
         finally:
             self.page_general.setUpdatesEnabled(True)
         QT_TRANSLATE_NOOP("MirrorTeamCombination", "编队")
         self.refresh()
 
     def new_team(self):
-        number = len(team_toggle_button_group) + 1
-        if number < 20:
-            self.page_general.setUpdatesEnabled(False)
-            try:
-                newTeamComb = MirrorTeamCombination(
-                    number,
-                    f"the_team_{number}",
-                    f"编队{number}",
-                    None,
-                    f"team{number}_setting",
-                )
-
-                newTeamComb.retranslateUi()
-                self.vbox_general.insertWidget(self.vbox_general.count() - 1, newTeamComb)
-            finally:
-                self.page_general.setUpdatesEnabled(True)
-
-            if cfg.config.teams.get(f"{number}", None) is None:
-                cfg.config.teams[f"{number}"] = TeamSetting()
-                cfg.normalize_and_sync_team_state()
+        for number in range(1, 21):
+            if cfg.add_team(number):
                 theme_list.create_team_weight_config(number)
+                self.get_setting()
+                return
 
     def show_team_creation_menu(self):
         """显示菜单，提供从头创建队伍或从文件创建的选项"""
@@ -728,12 +710,6 @@ class PageMirror(PageCard):
         try:
             apply_team_settings(team_num, team_setting, theme_pack_weight)
 
-            # 添加到 teams_be_select 和 teams_order
-            while len(cfg.config.teams_be_select) < team_num:
-                cfg.config.teams_be_select.append(False)
-            while len(cfg.config.teams_order) < team_num:
-                cfg.config.teams_order.append(0)
-
             # 刷新界面
             self.get_setting()
 
@@ -751,63 +727,31 @@ class PageMirror(PageCard):
             MessageBox(self.tr("创建失败"), self.tr(f"创建队伍时出错：{str(e)}"), self).exec()
 
     def remove_team_card(self, target: str):
-        try:
-            team = self.findChild(MirrorTeamCombination, target)
-            if team is None:
-                return
+        team = self.findChild(MirrorTeamCombination, target)
+        if team is not None:
             self.vbox_general.removeWidget(team)
             team.setParent(None)
             team.deleteLater()
-            team = None
-        except Exception as e:
-            log.error(f"delete_team 出错：{e}")
 
     def delete_team(self, target: str):
         try:
-            team = self.findChild(MirrorTeamCombination, target)
-            if team is not None:
-                team_order_box = team.findChild(BaseCheckBox, f"the_team_{team.team_number}")
-                if team_order_box is not None:
-                    team_order_box.set_check_false()
             number = int(target.split("_")[-1])
             self.remove_team_card(target)
 
-            cfg.remove_team_from_queue(number)
-            cfg.config.teams.pop(f"{number}", None)
+            slots = cfg.delete_team(number)
             theme_list.delete_team_weight_config(number)
-
-            self.refresh_team_setting_card()
+            for old, new in slots.items():
+                if old != new:
+                    theme_list.set_team_weight_config_from_team(new, old)
+                    theme_list.delete_team_weight_config(old)
+            self.get_setting()
         except Exception as e:
             log.error(f"delete_team 出错：{e}")
 
-    def refresh_team_setting_card(self):
-        old_to_new = {}
-        compact_teams = {}
-        for new_index, old_index in enumerate(sorted(cfg.config.teams, key=lambda k: int(k)), start=1):
-            old_number = int(old_index)
-            old_to_new[old_number] = new_index
-            team_setting = cfg.config.teams[old_index]
-            compact_teams[f"{new_index}"] = team_setting
-            if new_index != old_number:
-                theme_list.set_team_weight_config_from_team(new_index, old_number)
-                theme_list.delete_team_weight_config(old_number)
-
-        cfg.config.teams = compact_teams
-        cfg.reindex_team_queue(old_to_new)
-
-        cfg.save()
-        self.get_setting()
-
     def refresh(self):
-        mirror_teams = self.findChildren(MirrorTeamCombination)
-        teams_order = cfg.config.teams_order
-        for team in mirror_teams:
-            number = team.team_number
-            idx = number - 1
-            if idx < len(teams_order) and teams_order[idx] != 0:
-                team.order.setText(str(teams_order[idx]))
-            else:
-                team.order.setText("")
+        order = cfg.team_display_order()
+        for team in self.findChildren(MirrorTeamCombination):
+            team.order.setText(str(order.get(team.team_number, "")))
 
     def connect_mediator(self):
         # 连接所有可能信号

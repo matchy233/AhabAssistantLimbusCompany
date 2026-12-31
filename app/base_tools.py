@@ -159,15 +159,10 @@ class BaseCheckBox(BaseLayout):
     def _load_initial_state(self) -> None:
         value = cfg.get_value(self.config_name)
         if value is not None:
-            if self.temporary and value < 2:
-                self.check_box.setChecked(False)
-                self.on_toggle(False)
-            else:
-                self.check_box.setChecked(value)
+            self.check_box.setChecked(bool(value))
         elif "the_team_" in self.config_name:
             number = int(self.config_name.split("_")[-1])
-            teams_be_select = cfg.get_value("teams_be_select")
-            if number <= len(teams_be_select) and teams_be_select[number - 1] is True:
+            if cfg.is_team_enabled(number):
                 self.check_box.setChecked(True)
         elif self.config_name in all_sinners_name:
             mediator.sinner_be_selected.emit()
@@ -195,9 +190,11 @@ class BaseCheckBox(BaseLayout):
 
     def on_toggle(self, checked):
         if self._explicit_store or cfg.get_value(self.config_name) is not None:
-            if self.temporary and self.check_box.right_clicked:
-                checked = 2 * checked
-            self.store.set_value(self.config_name, checked)
+            right_clicked = self.check_box.right_clicked is True
+            if self.temporary and not self._explicit_store:
+                cfg.set_temporary_flag(self.config_name, checked, permanent=right_clicked)
+            else:
+                self.store.set_value(self.config_name, 2 * checked if self.temporary and right_clicked else checked)
             if self._explicit_store:
                 self.load()
         elif self.config_name.startswith("the_team_"):

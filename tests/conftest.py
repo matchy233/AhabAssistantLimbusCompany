@@ -2,6 +2,7 @@ import os
 import shutil
 import sys
 import tempfile
+from contextlib import chdir
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,27 @@ def pytest_configure(config: pytest.Config) -> None:
             sandbox.cleanup()
 
     config.add_cleanup(cleanup)
+
+
+@pytest.fixture
+def make_config(tmp_path: Path):
+    from module import CONFIG_PATH, EXAMPLE_PATH, VERSION_PATH
+    from module.config.config import Config
+    from utils.singletonmeta import SingletonMeta
+
+    def start() -> Config:
+        SingletonMeta._instances.pop(Config, None)
+        return Config(VERSION_PATH, EXAMPLE_PATH, CONFIG_PATH)
+
+    shutil.copytree(Path(__file__).resolve().parents[1] / "assets" / "config", tmp_path / "assets" / "config")
+    previous = SingletonMeta._instances.get(Config)
+    with chdir(tmp_path):
+        try:
+            yield start
+        finally:
+            SingletonMeta._instances.pop(Config, None)
+            if previous is not None:
+                SingletonMeta._instances[Config] = previous
 
 
 @pytest.fixture(scope="session")

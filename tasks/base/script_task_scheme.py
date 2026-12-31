@@ -1,6 +1,7 @@
 import platform
 import random
 from datetime import datetime
+from functools import partial
 from threading import Event
 from time import sleep, time
 
@@ -10,15 +11,16 @@ from playsound3 import playsound
 
 from module.automation import auto
 from module.config import TeamSetting, cfg
+from module.config.run_config import RunConfig
 from module.decorator.decorator import begin_and_finish_time_log
 from module.game_and_screen import game_process, screen
 from module.game_and_screen.hdr import get_monitor_hdr_info
 from module.logger import log
 from module.system_actions import (
     execute_after_completion,
-    get_after_completion_config,
 )
 from tasks.base.back_init_menu import back_init_menu
+from tasks.base.hard_mirror import HardMirrorSwitch
 from tasks.base.make_enkephalin_module import (
     lunacy_to_enkephalin,
     make_enkephalin_module,
@@ -31,16 +33,16 @@ from tasks.daily.luxcavation import EXP_luxcavation, thread_luxcavation
 from tasks.mirror.mirror import Mirror
 from tasks.teams.team_formation import select_battle_team
 from utils.path_manager import path_manager
-from utils.utils import calculate_the_teams, check_hard_mirror_time, get_day_of_week
+from utils.utils import calculate_the_teams, get_day_of_week
 
 
 @begin_and_finish_time_log(task_name="一次经验本")
 # 一次经验本的过程
-def onetime_EXP_process(combat_count: int = 1):
-    if cfg.targeted_teaming_EXP:
-        team = cfg.get_value(f"EXP_day_{calculate_the_teams()}")
+def onetime_EXP_process(run: RunConfig, combat_count: int = 1):
+    if run.targeted_teaming_EXP:
+        team = run.get_value(f"EXP_day_{calculate_the_teams()}")
     else:
-        team = cfg.daily_teams
+        team = run.daily_teams
     EXP_luxcavation(combat_count)
     select_battle_team(team)
     if battle.to_battle() is False:
@@ -52,11 +54,11 @@ def onetime_EXP_process(combat_count: int = 1):
 
 @begin_and_finish_time_log(task_name="一次纽本")
 # 一次纽本的过程
-def onetime_thread_process(combat_count: int = 1):
-    if cfg.targeted_teaming_thread:
-        team = cfg.get_value(f"thread_day_{get_day_of_week()}")
+def onetime_thread_process(run: RunConfig, combat_count: int = 1):
+    if run.targeted_teaming_thread:
+        team = run.get_value(f"thread_day_{get_day_of_week()}")
     else:
-        team = cfg.daily_teams
+        team = run.daily_teams
     thread_luxcavation(combat_count)
     select_battle_team(team)
     if battle.to_battle() is False:
@@ -68,17 +70,10 @@ def onetime_thread_process(combat_count: int = 1):
 
 @begin_and_finish_time_log(task_name="一次镜牢")
 # 一次镜牢的过程
-def onetime_mir_process(team_setting: TeamSetting, team_num: int):
-    # 实时检查是否需要切换到困难镜牢
-    if cfg.auto_hard_mirror and check_hard_mirror_time():
-        log.info("检测到新的困牢周期，实时切换困难镜牢，设置困牢次数为3")
-        cfg.set_value("last_auto_change", datetime.now().timestamp())
-        cfg.set_value("hard_mirror", True)
-        cfg.set_value("hard_mirror_chance", 3)
-
+def onetime_mir_process(team_setting: TeamSetting, team_num: int, run: RunConfig, *, hard: bool):
     # 进行一次镜牢
     try:
-        mirror_adventure = Mirror(team_setting, team_num)
+        mirror_adventure = Mirror(team_setting, team_num, run, hard_mode=hard)
         if mirror_adventure.run():
             del mirror_adventure
             mirror_adventure = None
@@ -92,37 +87,43 @@ def onetime_mir_process(team_setting: TeamSetting, team_num: int):
         return False
 
 
-def to_get_reward():
-    if not (cfg.claim_mission_rewards or cfg.claim_battle_pass_rewards or cfg.claim_mail_rewards):
+def to_get_reward(run: RunConfig):
+    if not (run.claim_mission_rewards or run.claim_battle_pass_rewards or run.claim_mail_rewards):
         return
     back_init_menu()
-    if cfg.claim_mission_rewards or cfg.claim_battle_pass_rewards:
-        if not get_pass_prize(claim_missions=cfg.claim_mission_rewards, claim_rewards=cfg.claim_battle_pass_rewards):
+    if run.claim_mission_rewards or run.claim_battle_pass_rewards:
+        if not get_pass_prize(claim_missions=run.claim_mission_rewards, claim_rewards=run.claim_battle_pass_rewards):
             return
         back_init_menu()
-    if cfg.claim_mail_rewards:
+    if run.claim_mail_rewards:
         get_mail_prize()
         back_init_menu()
 
 
-def init_game():
+def init_game(run: RunConfig | None = None):
+    """按本轮快照启动游戏并设置窗口；结束时的清理也读同一个 run，两边用的是同一套模拟器设置。
+
+    run 为 None 时（工具页、掉线重连等不在一轮任务里的调用）按当前设置取快照。
+    """
+    if run is None:
+        run = RunConfig.capture(cfg)
     log.debug("初始化游戏")
-    if cfg.simulator:
-        if cfg.simulator_type == 0:
+    if run.simulator:
+        if run.simulator_type == 0:
             mumu_instance_number = 0
-            if cfg.simulator_port == 0 and cfg.mumu_instance_number == -1:
+            if run.simulator_port == 0 and run.mumu_instance_number == -1:
                 log.info("未设置模拟器端口或实例编号，使用默认mumu模拟器")
-            elif cfg.simulator_port != 0:
-                if cfg.simulator_port == 16384 or (cfg.simulator_port - 16384) % 32 == 0:
-                    mumu_instance_number = 0 if cfg.simulator_port == 16384 else (cfg.simulator_port - 16384) // 32
+            elif run.simulator_port != 0:
+                if run.simulator_port == 16384 or (run.simulator_port - 16384) % 32 == 0:
+                    mumu_instance_number = 0 if run.simulator_port == 16384 else (run.simulator_port - 16384) // 32
                     log.debug(f"使用mumu模拟器实例号为 {mumu_instance_number}")
                 else:
                     log.info("设置的模拟器端口非常用默认端口，使用默认mumu模拟器")
-            elif cfg.mumu_instance_number != -1:
-                mumu_instance_number = cfg.mumu_instance_number
+            elif run.mumu_instance_number != -1:
+                mumu_instance_number = run.mumu_instance_number
             log.debug(
                 f"init_game: 模拟器类型=Mumu, 实例编号={mumu_instance_number}, "
-                f"simulator_port={cfg.simulator_port}, mumu_instance_number={cfg.mumu_instance_number}"
+                f"simulator_port={run.simulator_port}, mumu_instance_number={run.mumu_instance_number}"
             )
             from module.automation.input_handlers.simulator.mumu_control import (
                 MumuControl,
@@ -138,8 +139,8 @@ def init_game():
             SimulatorControl.clean_connect()
             SimulatorControl()
     auto.init_input()
-    if cfg.simulator:
-        if cfg.simulator_type == 0:
+    if run.simulator:
+        if run.simulator_type == 0:
             from module.automation.input_handlers.simulator.mumu_control import (
                 MumuControl,
             )
@@ -155,12 +156,12 @@ def init_game():
         game_process.start_game()
         while not screen.init_handle():
             sleep(10)
-        if cfg.set_windows:
+        if run.set_windows:
             screen.set_win()
 
 
-def _warn_if_game_monitor_hdr_enabled(hooks: TaskHooks | None = None) -> None:
-    if cfg.simulator or not bool(cfg.get_value("experimental_hdr_warning", True)):
+def _warn_if_game_monitor_hdr_enabled(run: RunConfig, hooks: TaskHooks | None = None) -> None:
+    if run.simulator or not bool(run.get_value("experimental_hdr_warning", True)):
         return
 
     hwnd = screen.handle.hwnd
@@ -240,123 +241,119 @@ def _batch_combat(process_fn, times, max_times):
         process_fn(last)
 
 
-def _single_combat_run(exp_times, thread_times):
+def _single_combat_run(run: RunConfig, exp_times, thread_times):
     for _ in range(exp_times):
-        onetime_EXP_process()
+        onetime_EXP_process(run)
     for _ in range(thread_times):
-        onetime_thread_process()
+        onetime_thread_process(run)
 
 
-def Daily_task_wrapper(get_reward=None):
+def Daily_task_wrapper(run: RunConfig, get_reward=None):
     def wrapper():
         back_init_menu()
         make_enkephalin_module()
-        exp_times = cfg.set_EXP_count
+        exp_times = run.set_EXP_count
         if get_reward and get_reward == "EXP":
             exp_times -= 1
-        thread_times = cfg.set_thread_count
+        thread_times = run.set_thread_count
         if get_reward and get_reward == "thread":
             thread_times -= 1
-        if cfg.config.use_continuous_combat and cfg.use_continuous_combat_select > 0:
-            max_times = cfg.use_continuous_combat_select
-            _batch_combat(onetime_EXP_process, exp_times, max_times)
-            _batch_combat(onetime_thread_process, thread_times, max_times)
+        if run.use_continuous_combat and run.use_continuous_combat_select > 0:
+            max_times = run.use_continuous_combat_select
+            _batch_combat(partial(onetime_EXP_process, run), exp_times, max_times)
+            _batch_combat(partial(onetime_thread_process, run), thread_times, max_times)
         else:
-            _single_combat_run(exp_times, thread_times)
+            _single_combat_run(run, exp_times, thread_times)
 
     return wrapper
 
 
-def Buy_enkephalin():
-    times = cfg.set_lunacy_to_enkephalin
+def Buy_enkephalin(run: RunConfig):
+    times = run.set_lunacy_to_enkephalin
     back_init_menu()
     lunacy_to_enkephalin(times=times)
 
 
-def Mirror_task(hooks: TaskHooks | None = None):
+def _pick_next_team(run: RunConfig, hard: bool) -> tuple[int, TeamSetting] | None:
+    """队伍设置读本轮快照，启用哪些队伍与轮到谁仍是运行时状态，读 cfg。运行中新加、不在快照里的队伍本轮跳过。"""
+    snapshot = {team.id: team for team in run.teams.values()}
+    for number in cfg.enabled_team_numbers():
+        team = snapshot.get(cfg.config.teams[str(number)].id)
+        if team is not None and (not team.fixed_team_use or team.fixed_team_use_select == (0 if hard else 1)):
+            return number, team
+    return None
+
+
+def Mirror_task(run: RunConfig, hooks: TaskHooks | None = None):
     active_hooks = hooks or get_task_hooks()
+    # 本局打困难还是普通由 hard_mirror 决定，不读全局 cfg.hard_mirror（定时任务不继承界面上的“仅本次”勾选）
+    hard_mirror = HardMirrorSwitch(run, cfg)
     # 判断执行镜牢任务的次数
-    mir_times = cfg.set_mirror_count
-    if cfg.infinite_dungeons:
+    mir_times = run.set_mirror_count
+    if run.infinite_dungeons:
         mir_times = 9999
-    if cfg.save_rewards and cfg.hard_mirror:
+    if run.save_rewards and hard_mirror.hard:
         mir_times = 1
         log.info("启用了保存困牢奖励，将只执行一次困牢，并且不结算")
     finish_times = 0
     if active_hooks.on_mirror_progress is not None:
-        active_hooks.on_mirror_progress(0, mir_times)
-    cfg.normalize_and_sync_team_state(persist=False)
-    # 开始执行镜牢任务
+        active_hooks.on_mirror_progress(0, mir_times, hard_mirror.hard)
     while mir_times > 0:
-        # 检测配置的队伍能否顺利执行
-        useful = False
-        hard = bool(cfg.hard_mirror)
-        teams_be_select = cfg.get_value("teams_be_select")
-        for index in (i for i, t in enumerate(teams_be_select) if t is True):
-            team_setting = cfg.config.teams[f"{index + 1}"]
-            if team_setting.fixed_team_use is False:
-                useful = True
-                break
-            if team_setting.fixed_team_use_select == 1 and hard is False:
-                useful = True
-                break
-            if team_setting.fixed_team_use_select == 0 and hard is True:
-                useful = True
-                break
-        if useful is False:
+        hard = hard_mirror.hard
+        selected = _pick_next_team(run, hard)
+        if selected is None:
             break
-
-        if not cfg.teams_active_queue:
-            break
-
-        team_num = cfg.teams_active_queue[0]
-        team_setting = cfg.config.teams[f"{team_num}"]
-        # 如果该队伍固定了用途，且用途不符合当前情况，将队首队伍轮转到队尾
-        if team_setting.fixed_team_use:
-            if (team_setting.fixed_team_use_select == 0 and not cfg.hard_mirror) or (
-                team_setting.fixed_team_use_select == 1 and cfg.hard_mirror
-            ):
-                cfg.rotate_team_queue()
-                continue
-        # 执行一次镜牢任务，根据执行结果进行处理
-        mirror_result = onetime_mir_process(team_setting, team_num)
-        if mirror_result:
-            cfg.rotate_team_queue()
+        team_num, team_setting = selected
+        mirror_result = onetime_mir_process(team_setting, team_num, run, hard=hard)
+        if mirror_result is True:
+            cfg.advance_team_cursor(team_setting.id)
+            hard_mirror.finish_one_run(hard)
+            if active_hooks.on_teams_order_changed is not None:
+                active_hooks.on_teams_order_changed()
             mir_times -= 1
-            if cfg.hard_mirror and cfg.auto_hard_mirror:
-                chance = cfg.hard_mirror_chance - 1
-                cfg.set_value("hard_mirror_chance", chance)
-                if chance == 0:
-                    cfg.set_value("hard_mirror", False)
 
             # 更新进度条
             finish_times += 1
             if active_hooks.on_mirror_progress is not None:
-                active_hooks.on_mirror_progress(finish_times, mir_times)
+                active_hooks.on_mirror_progress(finish_times, mir_times, hard_mirror.hard)
             msg = f"已完成 {finish_times} 次镜牢"
             log.info(msg)
-            if finish_times == 1 and cfg.re_claim_rewards:  # 完成第一次镜牢后重新领取奖励
-                to_get_reward()
+            if finish_times == 1 and run.re_claim_rewards:  # 完成第一次镜牢后重新领取奖励
+                to_get_reward(run)
+            # 运行中跨入新周期才转为困难时，开始前的“只打一次”判断没有生效，这里打完这一局就停
+            if run.save_rewards and hard:
+                log.info("已完成一次保存奖励的困牢，不再继续镜牢任务")
+                break
+            # 运行中跨入新周期才转为困难时，开始前的“只打一次”判断没有生效，这里打完这一局就停
+            if run.save_rewards and hard:
+                log.info("已完成一次保存奖励的困牢，不再继续镜牢任务")
+                break
 
     if active_hooks.on_mirror_finished is not None:
         active_hooks.on_mirror_finished()
-    if cfg.re_claim_rewards and finish_times > 1:
-        to_get_reward()
+    if run.re_claim_rewards and finish_times > 1:
+        to_get_reward(run)
 
 
-def script_task(hooks: TaskHooks | None = None) -> None | int:
+def script_task(run_config: RunConfig | None = None, hooks: TaskHooks | None = None) -> None | int:
+    """执行一轮任务。本轮跑哪些任务、结束后做什么都只看 run_config，不看运行中可能被改动的全局 cfg。
+
+    run_config 为 None 时按主界面当前设置取快照（等同手动点开始）。
+    """
+    run = run_config if run_config is not None else RunConfig.capture(cfg, source="manual")
+    log.debug(f"本轮运行来源: {run.source}")
     active_hooks = hooks or get_task_hooks()
     start_time = time()
     # 获取（启动）游戏对游戏窗口进行设置
-    init_game()
-    _warn_if_game_monitor_hdr_enabled(active_hooks)
+    init_game(run)
+    _warn_if_game_monitor_hdr_enabled(run, active_hooks)
 
-    if cfg.skip_enkephalin:
+    if run.skip_enkephalin:
         log.info("设置了跳过合成脑啡肽，将不会自动合成\nSet to skip make enkephalin, it will not to do")
-    if not cfg.simulator:
+    if not run.simulator:
         if _get_game_rendering_scale() == 2:
             log.warning("当前游戏渲染比例为低, 可能会导致识别错误, 建议设置为中或更高")
-        if cfg.set_win_size == 720:
+        if run.set_win_size == 720:
             log.warning("当前游戏分辨率为1280*720, 可能会导致识别错误或卡死, 建议设置为更高分辨率")
 
     path_manager.initialize_paths()
@@ -364,7 +361,7 @@ def script_task(hooks: TaskHooks | None = None) -> None | int:
     log.debug(f"初始化图片路径: {path_manager.pic_path}")
     retry_monitor.start()
 
-    if cfg.resonate_with_Ahab:
+    if run.resonate_with_Ahab:
         Resonate_with_Ahab()
 
     # 如果是战斗中，先处理战斗
@@ -374,25 +371,25 @@ def script_task(hooks: TaskHooks | None = None) -> None | int:
 
     task_list = []
     # 执行日常刷本任务
-    if cfg.daily_task:
-        task_list.append(Daily_task_wrapper(get_reward=get_reward))
+    if run.daily_task:
+        task_list.append(Daily_task_wrapper(run, get_reward=get_reward))
 
     # 执行奖励领取任务
-    if cfg.get_reward:
-        task_list.append(to_get_reward)
+    if run.get_reward:
+        task_list.append(partial(to_get_reward, run))
 
     # 执行狂气换饼任务
-    if cfg.buy_enkephalin:
-        task_list.append(Buy_enkephalin)
+    if run.buy_enkephalin:
+        task_list.append(partial(Buy_enkephalin, run))
 
     # 执行镜牢任务
-    if cfg.mirror:
-        task_list.append(lambda: Mirror_task(hooks=active_hooks))
+    if run.mirror:
+        task_list.append(lambda: Mirror_task(run, hooks=active_hooks))
 
     for task in task_list:
         task()
 
-    if cfg.set_reduce_miscontact and not cfg.simulator:
+    if run.set_reduce_miscontact and not run.simulator:
         # 任务已结束，这里只恢复游戏窗口样式，避免把前台重新切回游戏。
         screen.reset_win(activate=False)
 
@@ -406,7 +403,7 @@ def script_task(hooks: TaskHooks | None = None) -> None | int:
     run_time = f"{int(hours):02}:{int(minutes):02}:{int(seconds):02}"
     if active_hooks.on_task_completed is not None:
         active_hooks.on_task_completed(run_time)
-    if cfg.resonate_with_Ahab:
+    if run.resonate_with_Ahab:
         Resonate_with_Ahab()
 
     should_exit_aalc = False
@@ -414,14 +411,14 @@ def script_task(hooks: TaskHooks | None = None) -> None | int:
         # 收尾动作可能主动关闭游戏或模拟器。先停止截图监控，避免设备消失
         # 被误判为断链并触发自动恢复，重新拉起刚关闭的模拟器。
         retry_monitor.stop()
-        actions, power_action = get_after_completion_config()
+        actions, power_action = run.after_completion
         try:
             should_exit_aalc = execute_after_completion(actions, power_action)
         except Exception:
             log.exception("脚本结束后的操作失败")
 
-    if cfg.simulator:
-        if cfg.simulator_type == 0:
+    if run.simulator:
+        if run.simulator_type == 0:
             from module.automation.input_handlers.simulator.mumu_control import (
                 MumuControl,
             )
