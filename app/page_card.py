@@ -42,7 +42,7 @@ from app.base_tools import BaseCheckBox, BaseComboBox
 from app.common.ui_config import get_theme_aware_text_browser_qss
 from app.language_manager import LanguageManager
 from app.widget.custom_segmented_widget import CustomSegmentedWidget
-from module.config import TeamSetting, cfg, theme_list
+from module.config import cfg, theme_list
 from module.config.team_import_export import apply_team_settings, import_team_settings
 from module.help_links import OpenExternal, ScrollTo, ShowDoc, resolve_help_link
 from module.logger import log
@@ -407,6 +407,7 @@ class PageMirror(PageCard):
         self.refresh()
         self.bar = None
         self.bar_layout = None
+        self._bar_hard = False
         self.connect_mediator()
         self.retranslateUi()
 
@@ -433,7 +434,7 @@ class PageMirror(PageCard):
             center=False,
             tips=QT_TRANSLATE_NOOP(
                 "BaseCheckBox",
-                "仅本次运行期间有效，重启AALC后失效\n右键可设置为永久生效\n注: 自动困牢会关闭本功能",
+                "仅本次运行期间有效，重启AALC后失效\n右键可设置为永久生效",
             ),
             temporary=True,
         )
@@ -516,9 +517,7 @@ class PageMirror(PageCard):
             center=False,
         )
 
-        self.mirror_keyboard_navigation.check_box.toggled.connect(
-            self._on_keyboard_navigation_toggled
-        )
+        self.mirror_keyboard_navigation.check_box.toggled.connect(self._on_keyboard_navigation_toggled)
         self._on_keyboard_navigation_toggled(cfg.mirror_keyboard_navigation)
 
     def _on_keyboard_navigation_toggled(self, checked: bool):
@@ -548,7 +547,13 @@ class PageMirror(PageCard):
 
         self.card_layout.insertWidget(self.card_layout.count() - 1, self.mirror_count)
 
-    def _create_mirror_bar(self, current: int, total: int) -> TextProgressBar:
+    def _mirror_bar_text(self, hard: bool) -> str:
+        # 难度由任务按本轮快照和自动困牢次数算出后随信号传来，不读全局 cfg.hard_mirror（定时任务、自动困牢都不改它）
+        if hard:
+            return self.tr("镜 牢 进 度 ( 困 难 ) ")
+        return self.tr("镜 牢 进 度 ( 普 通 ) ")
+
+    def _create_mirror_bar(self, current: int, total: int, hard: bool) -> TextProgressBar:
         """创建进度条"""
         bar = TextProgressBar(self)
         self.bar_layout = QVBoxLayout()
@@ -563,10 +568,7 @@ class PageMirror(PageCard):
         self.card_layout.insertLayout(1, self.bar_layout)
 
         QT_TRANSLATE_NOOP("PageCard", "镜 牢 进 度 ")
-        if cfg.hard_mirror:
-            text = self.tr("镜 牢 进 度 ( 困 难 ) ")
-        else:
-            text = self.tr("镜 牢 进 度 ( 普 通 ) ")
+        text = self._mirror_bar_text(hard)
 
         if total >= 9000:
             bar.setFormat(f"{text}: %v / ∞")
@@ -579,13 +581,11 @@ class PageMirror(PageCard):
 
         return bar
 
-    def update_mirror_bar(self, current: int, total: int):
+    def update_mirror_bar(self, current: int, total: int, hard: bool):
         """更新进度条 若不存在则新建"""
+        self._bar_hard = hard
         if self.bar is not None:
-            if cfg.hard_mirror:
-                text = self.tr("镜 牢 进 度 ( 困 难 ) ")
-            else:
-                text = self.tr("镜 牢 进 度 ( 普 通 ) ")
+            text = self._mirror_bar_text(hard)
             if total > self.bar.maximum() and total > 0:
                 self.bar.setRange(0, total)
             self.bar.setValue(current)
@@ -603,13 +603,13 @@ class PageMirror(PageCard):
                 self.bar.setUseAni(True)
                 self.bar.setFormat(f"{text}: %v / %m")
         else:
-            self.bar = self._create_mirror_bar(current, total)
+            self.bar = self._create_mirror_bar(current, total, hard)
 
     def destroy_mirror_bar(self):
         """销毁进度条"""
         if self.bar is not None:
             log.info(
-                f"已完成{'困难镜牢' if cfg.hard_mirror else '普通镜牢'}进度 {self.bar.value() if self.bar.maximum() < 9000 else self.bar.specialValue} / {self.bar.maximum()}"
+                f"已完成{'困难镜牢' if self._bar_hard else '普通镜牢'}进度 {self.bar.value() if self.bar.maximum() < 9000 else self.bar.specialValue} / {self.bar.maximum()}"
             )
             self.bar.deleteLater()
             self.bar = None
@@ -653,9 +653,7 @@ class PageMirror(PageCard):
             finally:
                 self.page_general.setUpdatesEnabled(True)
 
-            if cfg.config.teams.get(f"{number}", None) is None:
-                cfg.config.teams[f"{number}"] = TeamSetting()
-                cfg.normalize_and_sync_team_state()
+            if cfg.add_team(number):
                 theme_list.create_team_weight_config(number)
 
     def show_team_creation_menu(self):
@@ -718,12 +716,6 @@ class PageMirror(PageCard):
         # 应用导入的设置
         try:
             apply_team_settings(team_num, team_setting, theme_pack_weight)
-
-            # 添加到 teams_be_select 和 teams_order
-            while len(cfg.config.teams_be_select) < team_num:
-                cfg.config.teams_be_select.append(False)
-            while len(cfg.config.teams_order) < team_num:
-                cfg.config.teams_order.append(0)
 
             # 刷新界面
             self.get_setting()
@@ -791,7 +783,7 @@ class PageMirror(PageCard):
 
     def refresh(self):
         mirror_teams = self.findChildren(MirrorTeamCombination)
-        teams_order = cfg.config.teams_order
+        teams_order = cfg.teams_order
         for team in mirror_teams:
             number = team.team_number
             idx = number - 1

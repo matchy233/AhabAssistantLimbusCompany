@@ -379,12 +379,6 @@ class TeamSettingCard(QFrame):
             self.team_setting.ignore_shop[shop_index] = values
 
     def save_team_setting(self):
-        # 统计可在编辑期间被清除或更新，保存时保留当前值，避免旧快照覆盖统计。
-        if team := cfg.config.teams.get(f"{self.team_num}"):
-            self.team_setting.total_mirror_time_hard = team.total_mirror_time_hard.copy()
-            self.team_setting.mirror_hard_count = team.mirror_hard_count
-            self.team_setting.total_mirror_time_normal = team.total_mirror_time_normal.copy()
-            self.team_setting.mirror_normal_count = team.mirror_normal_count
         cfg.set_value(f"{self.team_num}", self.team_setting, config_obj=cfg.config.teams)
         self.cancel_team_setting()
 
@@ -1556,44 +1550,24 @@ class CustomizeInfoModule(QFrame):
         pass
 
     def get_info(self, team_num: int):
-        return_dict = {}
-        team = cfg.config.teams.get(f"{team_num}")
-        if team:
-            team_total_mirror_time_hard = team.total_mirror_time_hard
-            team_total_mirror_hard_count = team.mirror_hard_count
-            team_total_mirror_time_normal = team.total_mirror_time_normal
-            team_total_mirror_normal_count = team.mirror_normal_count
-
-            return_dict["total_count"] = team_total_mirror_hard_count + team_total_mirror_normal_count
-            return_dict["hard_count"] = team_total_mirror_hard_count
-            return_dict["normal_count"] = team_total_mirror_normal_count
-            return_dict["average_time_hard"] = (
-                team_total_mirror_time_hard[0] if len(team_total_mirror_time_hard) > 0 else 0
-            )
-            return_dict["average_time_hard_last5"] = (
-                team_total_mirror_time_hard[1] if len(team_total_mirror_time_hard) > 1 else 0
-            )
-            return_dict["average_time_hard_last10"] = (
-                team_total_mirror_time_hard[2] if len(team_total_mirror_time_hard) > 2 else 0
-            )
-            return_dict["average_time_normal"] = (
-                team_total_mirror_time_normal[0] if len(team_total_mirror_time_normal) > 0 else 0
-            )
-            return_dict["average_time_normal_last5"] = (
-                team_total_mirror_time_normal[1] if len(team_total_mirror_time_normal) > 1 else 0
-            )
-            return_dict["average_time_normal_last10"] = (
-                team_total_mirror_time_normal[2] if len(team_total_mirror_time_normal) > 2 else 0
-            )
-        return return_dict
+        if f"{team_num}" not in cfg.config.teams:
+            return {}
+        stats = cfg.state.team_stats(team_num)
+        hard, normal = stats.total_mirror_time_hard, stats.total_mirror_time_normal
+        return {
+            "total_count": stats.mirror_hard_count + stats.mirror_normal_count,
+            "hard_count": stats.mirror_hard_count,
+            "normal_count": stats.mirror_normal_count,
+            "average_time_hard": hard[0] if len(hard) > 0 else 0,
+            "average_time_hard_last5": hard[1] if len(hard) > 1 else 0,
+            "average_time_hard_last10": hard[2] if len(hard) > 2 else 0,
+            "average_time_normal": normal[0] if len(normal) > 0 else 0,
+            "average_time_normal_last5": normal[1] if len(normal) > 1 else 0,
+            "average_time_normal_last10": normal[2] if len(normal) > 2 else 0,
+        }
 
     def clear_data(self):
-        if team := cfg.config.teams.get(f"{self.team_num}"):
-            team.total_mirror_time_hard = [0.0, 0.0, 0.0]
-            team.mirror_hard_count = 0
-            team.total_mirror_time_normal = [0.0, 0.0, 0.0]
-            team.mirror_normal_count = 0
-            cfg.save()
+        cfg.state.reset_team_stats(int(self.team_num))
         self.fresh_data()
 
     def update_data(self):

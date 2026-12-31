@@ -1,7 +1,10 @@
 import atexit
 import copy
+import io
 import sys
 import threading
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from time import localtime, strftime, time
 from typing import Any, Optional
@@ -19,6 +22,17 @@ from module.logger import log
 from utils.singletonmeta import SingletonMeta
 
 from .config_typing import ConfigModel, TeamSetting
+from .file_io import atomic_write_text, file_lock, newest_first
+from .runtime_state import FACADE_KEYS, LEGACY_QUEUE_FIELDS, RuntimeState, RuntimeStateStore, pop_legacy_runtime_state
+
+RUNTIME_STATE_FILE = "runtime_state.yaml"
+
+# 三态开关：0/False 关，1 仅本次运行 AALC 期间有效，2 永久。
+# config.yaml 里只会出现 0 与 2；“仅本次”的 1 只存在于会话覆盖中，重启即失效。
+TEMPORARY_FLAG_KEYS = ("hard_mirror", "no_weekly_bonuses")
+FLAG_THIS_SESSION = 1
+FLAG_PERMANENT = 2
+HARD_MIRROR_CHANCES_PER_PERIOD = 3
 
 
 class Config(metaclass=SingletonMeta):
@@ -26,6 +40,8 @@ class Config(metaclass=SingletonMeta):
         self.yaml = YAML()
         # 并发与延迟写控制
         self._lock = threading.RLock()
+        # 串行化所有写盘：写盘线程、save(instant=True) 与 flush 不能同时写同一个文件
+        self._write_lock = threading.Lock()
         self._save_timer = None
         self._save_interval = 1.0  # 秒：在此时间窗口内的多次修改合并为一次写盘
         self._pending_save = False
@@ -36,11 +52,15 @@ class Config(metaclass=SingletonMeta):
 
         # 加载版本信息
         self.version = self._load_version(version_path)
+        # 路径在构造时转成绝对路径：延迟写盘的定时器与 atexit 的 flush 可能在工作目录变化后才执行
         # 用户配置文件路径
-        self.config_path = Path(config_path)
+        self.config_path = Path(config_path).absolute()
         # example.yaml：既是带注释的模板，也是默认值的唯一来源
-        self.example_path = Path(example_path)
-        self.backup_path = Path(backup_path)
+        self.example_path = Path(example_path).absolute()
+        self.backup_path = Path(backup_path).absolute()
+        self.state = RuntimeStateStore(self.config_path.with_name(RUNTIME_STATE_FILE))
+        # 整体替换而不原地修改，读取方因此无需加锁
+        self._session_overrides: dict[str, Any] = {}
 
         # 默认值全部来自 example.yaml（单一来源）；ConfigModel 只负责类型与校验，不再硬编码默认值
         self._defaults: dict = self._load_default_config()
@@ -61,7 +81,8 @@ class Config(metaclass=SingletonMeta):
 
         # 镜牢历史数据格式转换
         if saved_version < 1768403022:
-            team_num = len(self.get_value("teams_be_select", []))
+            # 这一版的队伍上限是 20；此时 self.config 仍是默认值，队伍数只能从 loaded_config 推出
+            team_num = 20
 
             def _calculate_time_history(time_list: list[float], count: int) -> list[float]:
                 """从每局都记录转换为只记录三种平均值"""
@@ -218,9 +239,8 @@ class Config(metaclass=SingletonMeta):
         try:
             if not path.exists():
                 if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+                    backup_files = self._backup_files()
                     if backup_files:
-                        backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                         log.info("配置文件不存在，存在备份配置，尝试从备份文件恢复配置")
                         self._load_config(backup_files[0])
                         return
@@ -228,47 +248,41 @@ class Config(metaclass=SingletonMeta):
                 return
             with open(path, "r", encoding="utf-8") as file:
                 loaded_config: dict = self.yaml.load(file)
-                if loaded_config is None:
-                    log.error("读取到的设置文件为空, 请确认是否因为罕见情况丢失了数据")
-                    if self.backup_path.exists():
-                        backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-                    else:
-                        backup_files = []
-                    if backup_files:
-                        backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
-                        with open(backup_files[0], "r", encoding="utf-8") as backup_file:
-                            loaded_config = self.yaml.load(backup_file) or {}
-                        if loaded_config:
-                            log.info(f"已从最新的备份文件 {backup_files[0].name} 恢复配置")
-                        else:
-                            log.error(
-                                f"最新的备份文件 {backup_files[0].name} 无法读取到有效配置，请自行通过 {self.backup_path.name} 文件夹下其他文件恢复数据"
-                            )
-                            loaded_config = ConfigModel(**self._defaults).model_dump()
-                    else:
-                        loaded_config = ConfigModel(**self._defaults).model_dump()
-                if not isinstance(loaded_config.get("config_version", 0), int):
-                    raise TypeError("配置文件版本号不是 int 类型")
-                if loaded_config.get("config_version", 0) < self.config.config_version:
-                    saved_version = loaded_config.get("config_version", 0)
-                    loaded_config["config_version"] = self.config.config_version
-                    self._old_version_cfg_upgrade(saved_version, loaded_config)
-                # 使用更新后的配置初始化 Config 对象
-                self.config = ConfigModel(**{**self._defaults, **loaded_config})
-                queue_in_loaded_config = loaded_config.get("teams_active_queue")
-                if queue_in_loaded_config is None:
-                    normalized_queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
+            if loaded_config is None:
+                log.error("读取到的设置文件为空, 请确认是否因为罕见情况丢失了数据")
+                if self.backup_path.exists():
+                    backup_files = self._backup_files()
                 else:
-                    normalized_queue = self._normalize_team_queue(queue_in_loaded_config)
-                self._sync_legacy_team_state(normalized_queue)
-                # 成功加载后保存当前文件为备份
-                self.backup_config()
-                self._save_config()
+                    backup_files = []
+                if backup_files:
+                    with open(backup_files[0], "r", encoding="utf-8") as backup_file:
+                        loaded_config = self.yaml.load(backup_file) or {}
+                    if loaded_config:
+                        log.info(f"已从最新的备份文件 {backup_files[0].name} 恢复配置")
+                    else:
+                        log.error(
+                            f"最新的备份文件 {backup_files[0].name} 无法读取到有效配置，请自行通过 {self.backup_path.name} 文件夹下其他文件恢复数据"
+                        )
+                        loaded_config = ConfigModel(**self._defaults).model_dump()
+                else:
+                    loaded_config = ConfigModel(**self._defaults).model_dump()
+            if not isinstance(loaded_config.get("config_version", 0), int):
+                raise TypeError("配置文件版本号不是 int 类型")
+            if loaded_config.get("config_version", 0) < self.config.config_version:
+                saved_version = loaded_config.get("config_version", 0)
+                loaded_config["config_version"] = self.config.config_version
+                self._old_version_cfg_upgrade(saved_version, loaded_config)
+            self._migrate_runtime_state(loaded_config)
+            self._drop_session_flags(loaded_config)
+            # 使用更新后的配置初始化 Config 对象
+            self.config = ConfigModel(**{**self._defaults, **loaded_config})
+            # 成功加载后保存当前文件为备份
+            self.backup_config()
+            self._save_config()
         except FileNotFoundError:
             if self.backup_path.exists():
-                backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+                backup_files = self._backup_files()
                 if backup_files:
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                     log.info("配置文件不存在，尝试从备份文件恢复配置")
                     self._load_config(backup_files[0])
                     return
@@ -277,11 +291,10 @@ class Config(metaclass=SingletonMeta):
             if path == self.config_path:
                 log.error("配置文件数据非法，尝试使用备份文件恢复配置")
                 if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+                    backup_files = self._backup_files()
                     if not backup_files:
                         log.error("备份目录下没有可用的备份文件，无法恢复配置")
                         raise
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                     for i, backup_file in enumerate(backup_files):
                         try:
                             self._load_config(backup_file)
@@ -305,11 +318,10 @@ class Config(metaclass=SingletonMeta):
             if path == self.config_path:
                 log.error("配置文件解析错误，尝试使用备份文件恢复配置")
                 if self.backup_path.exists():
-                    backup_files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+                    backup_files = self._backup_files()
                     if not backup_files:
                         log.error("备份目录下没有可用的备份文件，无法恢复配置")
                         raise
-                    backup_files.sort(key=lambda f: f.stat().st_birthtime, reverse=True)
                     for i, backup_file in enumerate(backup_files):
                         try:
                             self._load_config(backup_file)
@@ -331,28 +343,64 @@ class Config(metaclass=SingletonMeta):
             log.error(f"配置文件{path}加载错误: {e}", exc_info=True)
             raise
 
-    def _save_config(self) -> None:
-        """保存到配置文件（立即写盘）"""
-        # 拷贝快照后在锁外写盘，避免长时间持锁
-        with self._lock:
-            snapshot = self.config.model_dump()
-        example_yaml = self._load_default_config()
-        # 从快照更新到yaml对象，保持注释不变
-        example_yaml.update(snapshot)
+    def _migrate_runtime_state(self, loaded_config: dict[str, Any]) -> None:
+        """把旧 config.yaml 里的运行时字段移到状态文件，并从 loaded_config 中删掉。
 
-        with open(self.config_path, "w", encoding="utf-8") as file:
-            self.yaml.dump(example_yaml, file)
+        必须在随后的 _save_config 之前执行：先写状态文件、再写不含这些字段的 config.yaml，
+        中途崩溃也只会让旧字段多留一轮，不会丢数据。
+        """
+        legacy = pop_legacy_runtime_state(loaded_config)
+        if legacy:
+            self.state.adopt_legacy(legacy)
+
+    @staticmethod
+    def _drop_session_flags(loaded_config: dict[str, Any]) -> None:
+        """旧版本会把“仅本次”的 1（True）写进 config.yaml，启动时一律视为关闭"""
+        for key in TEMPORARY_FLAG_KEYS:
+            if key in loaded_config and loaded_config[key] != FLAG_PERMANENT:
+                loaded_config[key] = False
+
+    def _save_config(self) -> None:
+        """保存到配置文件（立即写盘）。
+
+        写盘统一走 _write_lock（进程内）与 file_lock（跨进程），再用临时文件原子替换，
+        进程中途被结束也不会留下写了一半的 config.yaml。
+        """
+        with self._write_lock, file_lock(self.config_path):
+            # 拷贝快照后释放 _lock 再做 IO，避免界面线程的 set_value 等待写盘
+            with self._lock:
+                snapshot = self.config.model_dump()
+            example_yaml = self._load_default_config()
+            # 从快照更新到yaml对象，保持注释不变
+            example_yaml.update(snapshot)
+            atomic_write_text(self.config_path, self._dump_yaml(example_yaml))
+
+    def _dump_yaml(self, data: Any) -> str:
+        buffer = io.StringIO()
+        self.yaml.dump(data, buffer)
+        return buffer.getvalue()
+
+    def _backup_files(self) -> list[Path]:
+        """备份目录下的 .yaml 文件，从新到旧排列"""
+        if not self.backup_path.exists():
+            return []
+        return newest_first(f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml")
 
     def get_value(self, key: str, default: Any = None, *, config_obj: Optional[BaseModel] = None) -> Any:
-        """获取配置项的值, 如果是可变对象，则返回其指针"""
+        """获取配置项的值。用户设置返回其指针；运行时状态与派生的旧队列字段返回拷贝。"""
         if config_obj is not None:
-            value = getattr(config_obj, key, default)
-        else:
-            try:
-                value = getattr(self.config, key, default)
-            except:
-                value = default
-        return value
+            return getattr(config_obj, key, default)
+        overrides = self._session_overrides
+        if key in overrides:
+            return copy.deepcopy(overrides[key])
+        if key in FACADE_KEYS:
+            return self.team_queue() if key == "teams_active_queue" else self.state.get_value(key, default)
+        if key in LEGACY_QUEUE_FIELDS:
+            return self._legacy_queue_view(key)
+        try:
+            return getattr(self.config, key, default)
+        except Exception:
+            return default
 
     def get_team_numbers(self) -> list[int]:
         """获取所有已配置的队伍编号，返回排序后的列表"""
@@ -381,107 +429,195 @@ class Config(metaclass=SingletonMeta):
             seen.add(team_num)
         return normalized_queue
 
-    def migrate_legacy_team_queue(self) -> list[int]:
-        """从旧的 teams_order/teams_be_select 迁移出队列顺序"""
-        team_numbers = self.get_team_numbers()
-        if not team_numbers:
-            return []
+    def team_queue(self) -> list[int]:
+        """镜牢启用队伍的执行队列（已去掉不存在的队伍），队首是下一局要用的队伍"""
+        return self._normalize_team_queue(self.state.get_value("teams_active_queue"))
 
-        teams_order = self.get_value("teams_order", []) or []
-        order_pairs: list[tuple[int, int]] = []
-        used_orders: set[int] = set()
-        for team_num in team_numbers:
-            order_index = team_num - 1
-            if order_index >= len(teams_order):
-                continue
-            order = teams_order[order_index]
-            if not isinstance(order, int) or order <= 0 or order in used_orders:
-                continue
-            order_pairs.append((order, team_num))
-            used_orders.add(order)
-
-        teams_be_select = self.get_value("teams_be_select", []) or []
-        migrated_queue = [team_num for _, team_num in sorted(order_pairs)]
-        queued_team_numbers = set(migrated_queue)
-        for team_num in team_numbers:
-            select_index = team_num - 1
-            if select_index >= len(teams_be_select):
-                continue
-            if teams_be_select[select_index] is not True or team_num in queued_team_numbers:
-                continue
-            migrated_queue.append(team_num)
-        return migrated_queue
-
-    def _sync_legacy_team_state(self, queue: list[int]) -> None:
-        """将队列状态写回 teams_be_select / teams_order 等旧字段"""
+    def _legacy_queue_view(self, key: str) -> list[bool] | list[int] | int:
+        """由队列派生旧字段 teams_be_select / teams_order / teams_be_select_num（只读）"""
+        queue = self.team_queue()
+        if key == "teams_be_select_num":
+            return len(queue)
         max_team_num = max(self.get_team_numbers(), default=0)
         teams_be_select = [False] * max_team_num
         teams_order = [0] * max_team_num
         for order, team_num in enumerate(queue, start=1):
-            if team_num <= 0 or team_num > max_team_num:
-                continue
             teams_be_select[team_num - 1] = True
             teams_order[team_num - 1] = order
+        return teams_be_select if key == "teams_be_select" else teams_order
 
-        self.unsaved_set_value("teams_active_queue", queue)
-        self.unsaved_set_value("teams_be_select", teams_be_select)
-        self.unsaved_set_value("teams_order", teams_order)
-        self.unsaved_set_value("teams_be_select_num", len(queue))
+    def _update_team_queue(self, change: Callable[[list[int]], list[int]]) -> None:
+        """在状态文件事务内基于磁盘上的最新队列计算新队列，其他进程的轮转不会被覆盖"""
+
+        def mutate(state: RuntimeState) -> None:
+            state.teams_active_queue = self._normalize_team_queue(
+                change(self._normalize_team_queue(state.teams_active_queue))
+            )
+
+        self.state.update(mutate)
 
     def normalize_and_sync_team_state(self, persist: bool = True) -> None:
-        """归一化队伍队列并同步到旧字段，persist=True 时写入磁盘"""
-        queue = self.get_value("teams_active_queue")
-        if queue is None:
-            queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
-        else:
-            queue = self._normalize_team_queue(queue)
-        self._sync_legacy_team_state(queue)
+        """把归一化后的队列写回状态文件。读取时队列总是已归一化，persist=False 时无需任何操作"""
         if persist:
-            self.save()
+            self._update_team_queue(lambda queue: queue)
 
     def reindex_team_queue(self, old_to_new: dict[int, int]) -> None:
-        """根据 old_to_new 映射重新索引队列（队伍编号压缩后调用）"""
-        queue = []
-        for team_num in self.get_value("teams_active_queue", []) or []:
-            new_team_num = old_to_new.get(team_num)
-            if isinstance(new_team_num, int):
-                queue.append(new_team_num)
-        self._sync_legacy_team_state(self._normalize_team_queue(queue))
-        self.save()
+        """队伍编号压缩后，按 old_to_new 同步改写队列与各队镜牢统计；不在映射里的队伍一并丢弃"""
+
+        def mutate(state: RuntimeState) -> None:
+            queue = [old_to_new[team_num] for team_num in state.teams_active_queue if team_num in old_to_new]
+            state.teams_active_queue = self._normalize_team_queue(queue)
+            state.team_stats = {
+                str(old_to_new[int(key)]): stats
+                for key, stats in state.team_stats.items()
+                if key.isdigit() and int(key) in old_to_new
+            }
+
+        self.state.update(mutate)
 
     def rotate_team_queue(self) -> None:
         """将队首队伍轮转到队尾"""
-        queue = self._normalize_team_queue(self.get_value("teams_active_queue", []))
-        if len(queue) > 1:
-            queue = queue[1:] + queue[:1]
-        self._sync_legacy_team_state(queue)
-        self.save()
+        self._update_team_queue(lambda queue: queue[1:] + queue[:1])
 
     def remove_team_from_queue(self, team_num: int) -> None:
         """从队列中移除指定队伍"""
-        queue = [value for value in self.get_value("teams_active_queue", []) or [] if value != team_num]
-        self._sync_legacy_team_state(self._normalize_team_queue(queue))
-        self.save()
+        self._update_team_queue(lambda queue: [value for value in queue if value != team_num])
+
+    def add_team(self, team_num: int) -> bool:
+        """该编号还没有队伍时新建空白队伍并安排保存，返回是否新建"""
+        with self._lock:
+            if str(team_num) in self.config.teams:
+                return False
+            self.config.teams[str(team_num)] = TeamSetting()
+            self._schedule_save()
+        return True
 
     def set_team_enabled(self, team_num: int, enabled: bool) -> None:
         """启用/禁用指定队伍（将其加入或移出队列）"""
-        queue = self._normalize_team_queue(self.get_value("teams_active_queue", []))
-        if enabled:
-            if team_num not in queue:
-                queue.append(team_num)
-        else:
-            queue = [value for value in queue if value != team_num]
-        self._sync_legacy_team_state(self._normalize_team_queue(queue))
-        self.save()
+
+        def change(queue: list[int]) -> list[int]:
+            if not enabled:
+                return [value for value in queue if value != team_num]
+            return queue if team_num in queue else queue + [team_num]
+
+        self._update_team_queue(change)
 
     def set_value(self, key: str, value: Any, *, config_obj: Optional[BaseModel | dict] = None) -> bool:
-        """设置配置项的值并延迟保存"""
+        """设置配置项的值并延迟保存；运行时状态键立即写入状态文件。返回是否写入成功"""
         with self._lock:
-            self.unsaved_set_value(key, value, config_obj=config_obj, stacklevel=3)
-
+            if config_obj is None and self._is_state_key(key):
+                return self._set_state_value(key, value)
+            if not self.unsaved_set_value(key, value, config_obj=config_obj, stacklevel=3):
+                return False
             # 安排一次延迟保存
             self._schedule_save()
         return True
+
+    def set_session_overrides(self, overrides: Mapping[str, Any]) -> None:
+        """设置只在本进程读取时生效、永不写入 config.yaml 的临时值，与已有覆盖合并。
+
+        用于“仅本次”的勾选、一次性的结束后操作、桌面分身的键鼠方式等。键必须是
+        config.yaml 中的设置项（否则 KeyError），值按字段类型校验（否则 ValidationError），
+        任一项不合法时整批都不生效。
+        """
+        with self._lock:
+            probe = self.config.model_copy()
+            validated: dict[str, Any] = {}
+            for key, value in overrides.items():
+                if key not in ConfigModel.model_fields:
+                    raise KeyError(f"没有设置项 {key!r}；会话覆盖只能用于 config.yaml 中的设置")
+                setattr(probe, key, copy.deepcopy(value))
+                validated[key] = getattr(probe, key)
+            self._session_overrides = {**self._session_overrides, **validated}
+
+    def clear_session_overrides(self, *keys: str) -> None:
+        """清除指定键的会话覆盖；不传键时全部清除"""
+        with self._lock:
+            if keys:
+                self._session_overrides = {k: v for k, v in self._session_overrides.items() if k not in keys}
+            else:
+                self._session_overrides = {}
+
+    def get_session_overrides(self) -> dict[str, Any]:
+        return copy.deepcopy(self._session_overrides)
+
+    @contextmanager
+    def session_overrides(self, overrides: Mapping[str, Any]) -> Iterator[None]:
+        """在 with 块内叠加会话覆盖，退出时恢复为进入前的覆盖"""
+        with self._lock:
+            previous = self._session_overrides
+            self.set_session_overrides(overrides)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._session_overrides = previous
+
+    def effective_settings(self) -> ConfigModel:
+        """当前生效设置（已叠加会话覆盖）的独立深拷贝，修改它不影响 cfg"""
+        with self._lock:
+            return self.config.model_copy(update=copy.deepcopy(self._session_overrides), deep=True)
+
+    def set_temporary_flag(self, key: str, checked: bool, *, permanent: bool) -> None:
+        """写入三态开关（见 TEMPORARY_FLAG_KEYS）。
+
+        勾选且 permanent 时写盘为 2；只勾选本次时放进会话覆盖、不写盘；取消勾选时写盘为关。
+        取消勾选只用于用户在界面上的操作；程序自动结束本次开启时用 clear_session_overrides，
+        否则会改掉用户永久开启的设置。
+        """
+        if key not in TEMPORARY_FLAG_KEYS:
+            raise KeyError(f"{key!r} 不是三态开关")
+        if checked and not permanent:
+            # 已永久开启时不降级为仅本次
+            if getattr(self.config, key) != FLAG_PERMANENT:
+                self.set_session_overrides({key: FLAG_THIS_SESSION})
+            return
+        self.clear_session_overrides(key)
+        self.set_value(key, FLAG_PERMANENT if checked else False)
+
+    def start_hard_mirror_period(self, now: float, *, update_session_override: bool = True) -> None:
+        """自动切换困牢进入新周期：记下切换时间、重置剩余次数，并在本次运行期间开启困难镜牢。
+
+        update_session_override=False 时只改运行时状态，不动界面上的“仅本次”勾选（HardMirrorSwitch 一律如此，“仅本次”只由用户勾选）。
+        """
+
+        def mutate(state: RuntimeState) -> None:
+            state.last_auto_change = now
+            state.hard_mirror_chance = HARD_MIRROR_CHANCES_PER_PERIOD
+
+        self.state.update(mutate)
+        if update_session_override:
+            self.set_temporary_flag("hard_mirror", True, permanent=False)
+
+    def use_hard_mirror_chance(self, *, update_session_override: bool = True) -> bool:
+        """完成一局困牢后扣减剩余次数；用掉最后一次时撤销本次开启（永久开启不受影响），次数为 0 时什么都不做。
+
+        update_session_override=False 时只扣次数，不撤销界面上的“仅本次”勾选（HardMirrorSwitch 一律如此，“仅本次”只由用户勾选）。
+        返回这次是否用掉了本周期的最后一次。
+        """
+        used_last = False
+
+        def mutate(state: RuntimeState) -> None:
+            nonlocal used_last
+            if state.hard_mirror_chance > 0:
+                state.hard_mirror_chance -= 1
+                used_last = state.hard_mirror_chance == 0
+
+        self.state.update(mutate)
+        if used_last and update_session_override:
+            self.clear_session_overrides("hard_mirror")
+        return used_last
+
+    @staticmethod
+    def _is_state_key(key: str) -> bool:
+        return key in FACADE_KEYS or key in LEGACY_QUEUE_FIELDS
+
+    def _set_state_value(self, key: str, value: Any) -> bool:
+        """兼容门面：运行时状态键转交状态文件，立即落盘"""
+        if key in LEGACY_QUEUE_FIELDS:
+            log.error(f"{key} 由 teams_active_queue 派生，不能直接写入；请改用 set_team_enabled 等队列方法")
+            return False
+        return self.state.set_value(key, value)
 
     def _schedule_save(self) -> None:
         """在时间窗口内合并多次修改，只触发一次写盘。"""
@@ -535,13 +671,13 @@ class Config(metaclass=SingletonMeta):
         """后台写盘线程：收到事件后把当前config写入文件"""
         while True:
             self._writer_event.wait()
+            # 必须先清事件再写盘：写盘期间到来的新保存请求会重新 set 事件，
+            # 若写完再 clear 就会把这次请求吞掉，内存里的新改动不会落盘。
+            self._writer_event.clear()
             try:
                 self._save_config()
             except Exception as e:
                 log.error(f"配置保存失败，错误信息：{e}")
-
-            # 等待下一次
-            self._writer_event.clear()
 
     def just_load_config(self, path: Optional[Path | str] = None) -> None:
         """仅加载配置文件，不保存"""
@@ -550,13 +686,9 @@ class Config(metaclass=SingletonMeta):
             with open(path, "r", encoding="utf-8") as file:
                 loaded_config = self.yaml.load(file)
             if loaded_config:
+                self._migrate_runtime_state(loaded_config)
+                self._drop_session_flags(loaded_config)
                 self.config = ConfigModel(**{**self._defaults, **loaded_config})
-                queue_in_loaded_config = loaded_config.get("teams_active_queue")
-                if queue_in_loaded_config is None:
-                    normalized_queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
-                else:
-                    normalized_queue = self._normalize_team_queue(queue_in_loaded_config)
-                self._sync_legacy_team_state(normalized_queue)
         except FileNotFoundError:
             self._schedule_save()
         except Exception as e:
@@ -564,63 +696,56 @@ class Config(metaclass=SingletonMeta):
 
     def unsaved_set_value(
         self, key: str, value: Any, *, config_obj: Optional[BaseModel | dict] = None, stacklevel: int = 2
-    ) -> None:
-        """仅设置配置项的值 不保存"""
+    ) -> bool:
+        """仅设置配置项的值 不保存（运行时状态键例外：状态文件没有延迟写，总是立即落盘）。
+
+        写入模型字段时按字段类型校验（宽松模式，"150" 会转成 150）；字段不存在或校验失败时
+        记录日志、保持原值并返回 False。
+        """
+        if config_obj is None and self._is_state_key(key):
+            return self._set_state_value(key, value)
         if self.config is None:
             self.just_load_config()
         if isinstance(value, (list, dict, set)):
             value = copy.deepcopy(value)
-        if isinstance(config_obj, BaseModel):
-            setattr(config_obj, key, value)
-        elif isinstance(config_obj, dict):
+        if isinstance(config_obj, dict):
             config_obj[key] = value
         else:
-            setattr(self.config, key, value)
+            target = config_obj if isinstance(config_obj, BaseModel) else self.config
+            if key not in type(target).model_fields:
+                log.error(f"拒绝写入设置 {key}: {type(target).__name__} 没有这个字段", stacklevel=stacklevel)
+                return False
+            try:
+                setattr(target, key, value)
+            except ValidationError as e:
+                # 错误详情不带输入值，避免把 cdk 等敏感值写进日志
+                reasons = [err["msg"] for err in e.errors(include_url=False, include_input=False)]
+                log.error(f"拒绝写入设置 {type(target).__name__}::{key}: {reasons}", stacklevel=stacklevel)
+                return False
 
-        # 防止 cdk 泄露
-        if key == "mirrorchyan_cdk":
-            value = "已加密"
-        if config_obj:
-            if isinstance(config_obj, dict):
-                value_obj: BaseModel | None | Any = config_obj.get(key, None)
-                if isinstance(value_obj, BaseModel):
-                    cls = value_obj.__class__.__name__
-                else:
-                    cls = "None"
-                log.debug(f"{cls}::{key} change to: {value}", stacklevel=stacklevel)
-            else:
-                log.debug(f"{config_obj.__class__.__name__}::{key} change to: {value}", stacklevel=stacklevel)
-        else:
-            log.debug(f"{key} change to: {value}", stacklevel=stacklevel)  # 增加设置修改的信息
+        shown = "已加密" if key == "mirrorchyan_cdk" else value  # 防止 cdk 泄露
+        owner = f"{type(config_obj).__name__}::" if config_obj is not None else ""
+        log.debug(f"{owner}{key} change to: {shown}", stacklevel=stacklevel)
+        return True
 
     def backup_config(self) -> None:
         """备份当前配置到备份目录"""
-        if not self.backup_path.exists():
-            self.backup_path.mkdir(parents=True, exist_ok=True)
+        self.backup_path.mkdir(parents=True, exist_ok=True)
         now_time = localtime(time())
-        files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
+        files = self._backup_files()
+        # 确保上次备份的日期不同于今天，避免重复备份
         if files:
-            files.sort(key=lambda f: f.stat().st_birthtime)
-            # 确保上次保存的文件日期不同于今天，避免重复备份
-            latest_time = localtime(files[-1].stat().st_birthtime)
-            if latest_time.tm_mday != now_time.tm_mday:
-                backup_file = self.backup_path / f"config_{strftime('%Y%m%d_%H%M%S', now_time)}.yaml"
-                with open(backup_file, "w", encoding="utf-8") as f:
-                    self.yaml.dump(self.config.model_dump(), f)
-            # 删除旧备份文件，保留最近的10个
-            files = [f for f in self.backup_path.iterdir() if f.is_file() and f.suffix == ".yaml"]
-            files.sort(key=lambda f: f.stat().st_birthtime)
-            while len(files) > 10:
-                try:
-                    files[0].unlink()
-                    files.pop(0)
-                except Exception as e:
-                    log.error(f"删除旧备份文件 {files[0]} 失败: {e}")
-                    break
-        else:
-            backup_file = self.backup_path / f"config_{strftime('%Y%m%d_%H%M%S', now_time)}.yaml"
-            with open(backup_file, "w", encoding="utf-8") as f:
-                self.yaml.dump(self.config.model_dump(), f)
+            latest_time = localtime(files[0].stat().st_mtime)
+            if (latest_time.tm_year, latest_time.tm_yday) == (now_time.tm_year, now_time.tm_yday):
+                return
+        backup_file = self.backup_path / f"config_{strftime('%Y%m%d_%H%M%S', now_time)}.yaml"
+        atomic_write_text(backup_file, self._dump_yaml(self.config.model_dump()))
+        # 删除旧备份文件，保留最近的10个
+        for stale in self._backup_files()[10:]:
+            try:
+                stale.unlink()
+            except Exception as e:
+                log.error(f"删除旧备份文件 {stale} 失败: {e}")
 
     def unsaved_del_key(self, key: str, *, config_obj: Optional[BaseModel | dict] = None) -> None:
         """仅删除配置项 不保存"""
@@ -641,7 +766,7 @@ class Config(metaclass=SingletonMeta):
 
     def __getitem__(self, key: str):
         """通过键名访问配置项的值"""
-        if not hasattr(self.config, key):
+        if not (hasattr(self.config, key) or self._is_state_key(key)):
             raise KeyError(f"配置项 '{key}' 不存在")
         return self.get_value(key)
 
@@ -653,7 +778,10 @@ class Config(metaclass=SingletonMeta):
 
     def __getattr__(self, name):
         """允许通过属性访问配置项的值"""
-        if hasattr(self.config, name):
+        # 初始化完成前 self.config 尚不存在，直接拒绝，避免 hasattr(self.config) 递归回到这里
+        if name.startswith("_") or name in ("config", "state"):
+            raise AttributeError(name)
+        if self._is_state_key(name) or hasattr(self.config, name):
             return self.get_value(name)
         raise AttributeError(f"'{type(self).__name__}' 对象没有属性 ‘{name}'")
 

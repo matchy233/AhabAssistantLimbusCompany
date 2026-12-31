@@ -46,16 +46,18 @@ from module.after_completion_types import (
 )
 from module.automation import auto
 from module.config import TeamSetting, cfg
+from module.config.run_config import RunConfig
 from module.game_and_screen import screen
 from module.hotkey_listener import ExactGlobalHotKeys
 from module.logger import log
 from module.logger.my_log import ui_log_dispatcher
+from module.start_command import StartRequest, run_config_for_request
 from module.system_actions import (
     get_after_completion_config,
     set_after_completion_config,
 )
+from tasks.base.hard_mirror import HardMirrorSwitch
 from tasks.base.script_task_scheme import my_script_task
-from utils.utils import check_hard_mirror_time
 
 
 class AfterCompletionActionEditor(FlyoutViewBase):
@@ -296,21 +298,21 @@ class AfterCompletionSelector(QFrame):
         # UI 层统一先规范化一次，避免一次性设置把脏值写入配置。
         normalized_actions, normalized_power = normalize_after_completion_config(actions, power_action)
         if persist:
+            cfg.clear_session_overrides("after_completion_actions", "after_completion_power_action")
             set_after_completion_config(normalized_actions, normalized_power)
         else:
-            cfg.unsaved_set_value("after_completion_actions", normalized_actions)
-            cfg.unsaved_set_value("after_completion_power_action", normalized_power)
+            # 一次性设置只放进会话覆盖，不写盘，也不会被之后任何一次保存带进 config.yaml
+            cfg.set_session_overrides(
+                {"after_completion_actions": normalized_actions, "after_completion_power_action": normalized_power}
+            )
 
     def apply_selection(self, actions: list[str], power_action: str, permanent: bool):
-        cfg.unsaved_set_value("keep_after_completion", permanent)
+        if permanent:
+            cfg.clear_session_overrides("keep_after_completion")
+            cfg.set_value("keep_after_completion", True)
+        else:
+            cfg.set_session_overrides({"keep_after_completion": False})
         self._set_after_completion_config(actions, power_action, persist=permanent)
-        self.refresh_from_config()
-        self._close_dialog()
-
-    def set_from_external(self, actions: list[str], power_action: str):
-        # 命令行/定时注入视为一次性设置，不覆盖用户默认偏好
-        cfg.unsaved_set_value("keep_after_completion", False)
-        self._set_after_completion_config(actions, power_action, persist=False)
         self.refresh_from_config()
         self._close_dialog()
 
@@ -551,31 +553,17 @@ class FarmingInterfaceLeft(QWidget):
             pass
         sys.exit(0)
 
-    def check_setting(self):
+    def check_setting(self, run: RunConfig):
+        """启动前检查本轮要跑的任务（run 里的开关，而不是主界面的勾选）能否执行"""
         # 检测是否有未保存的镜牢队伍设置
         if self.parent().parent().findChild(TeamSettingCard):
             list(self.parent().parent().parent().pivot.items.values())[-1].click()
             mediator.save_warning.emit()
             return False
 
-        if cfg.mirror:
-            # 判断是否启用了自动切换困牢
-            if cfg.auto_hard_mirror:
-                from datetime import datetime
-
-                if cfg.last_auto_change == 1715990400:
-                    cfg.set_value("last_auto_change", datetime.now().timestamp())
-                    cfg.flush()
-                if check_hard_mirror_time():
-                    log.info("识别到新的困牢周期，自动切换困难镜牢，设置困牢次数为3")
-                    cfg.set_value("last_auto_change", datetime.now().timestamp())
-                    cfg.set_value("hard_mirror", True)
-                    cfg.set_value("hard_mirror_chance", 3)
-                    cfg.flush()
-                # 自动切换到困难模式时，同步保留困难模式开关状态
-                if cfg.hard_mirror_chance > 0:
-                    cfg.set_value("hard_mirror", True)
-                    log.debug(f"困难镜牢模式启用中，剩余次数：{cfg.hard_mirror_chance}")
+        if run.mirror:
+            hard_mirror = HardMirrorSwitch(run, cfg)
+            hard_mirror.prepare_start()
 
             # 检查队伍配置状况
             teams_be_select = sum(1 for team in cfg.teams_be_select if team)
@@ -599,7 +587,7 @@ class FarmingInterfaceLeft(QWidget):
 
             # 检测配置的队伍能否顺利执行
             useful = False
-            hard = bool(cfg.hard_mirror)
+            hard = hard_mirror.hard
             teams_be_select = cfg.get_value("teams_be_select")
             for index in (i for i, t in enumerate(teams_be_select) if t is True):
                 team_setting: TeamSetting = cfg.config.teams[f"{index + 1}"]
@@ -620,7 +608,7 @@ class FarmingInterfaceLeft(QWidget):
                 mediator.warning.emit(message)
                 return False
 
-        if cfg.daily_task is False and cfg.get_reward is False and cfg.buy_enkephalin is False and cfg.mirror is False:
+        if not (run.daily_task or run.get_reward or run.buy_enkephalin or run.mirror):
             mediator.tasks_warning.emit()
             return False
 
@@ -628,17 +616,8 @@ class FarmingInterfaceLeft(QWidget):
         # 设置按下启动与停止按钮时，其他模块的启用与停用
         current_text = self.link_start_button.get_text()
         if current_text == "Link Start!":
-            tools_interface = getattr(self.window(), "tools_interface", None)
-            if tools_interface is not None and tools_interface.schemacraft_running():
-                log.warning("图式构筑正在运行，请先停止后再启动主任务")
-                return
-            # 启动前检查设置，防呆
-            if self.check_setting() is False:
-                return
-            self.link_start_button.set_text("S t o p !")
-            self.sync_pause_resume_button()
-            self._disable_setting(self.parent())
-            self.create_and_start_script()
+            # 手动启动：按主界面当前的勾选与结束后操作取快照
+            self.start_run(RunConfig.capture(cfg, source="manual"))
         else:
             if cfg.set_reduce_miscontact and cfg.simulator is False:
                 # 手动停止时仍需恢复游戏窗口，但这里不再要求抢前台。
@@ -677,7 +656,21 @@ class FarmingInterfaceLeft(QWidget):
                 auto.clear_img_cache()
             mediator.mirror_bar_kill_signal.emit()
 
-    def start_tasks_from_command(self):
+    def start_run(self, run: RunConfig) -> None:
+        """启动一轮任务；任务线程只读 run，不读主界面的勾选或全局 cfg 里的任务开关"""
+        tools_interface = getattr(self.window(), "tools_interface", None)
+        if tools_interface is not None and tools_interface.schemacraft_running():
+            log.warning("图式构筑正在运行，请先停止后再启动主任务")
+            return
+        # 启动前检查设置，防呆
+        if self.check_setting(run) is False:
+            return
+        self.link_start_button.set_text("S t o p !")
+        self.sync_pause_resume_button()
+        self._disable_setting(self.parent())
+        self.create_and_start_script(run)
+
+    def start_tasks_from_command(self, request: StartRequest):
         """Start a command/scheduled task without toggling a running task to stop."""
         if self.my_script is not None and self.my_script.isRunning():
             log.warning("收到命令行或定时启动请求，但已有脚本正在运行，本次启动请求已安全跳过")
@@ -685,7 +678,7 @@ class FarmingInterfaceLeft(QWidget):
         if self.link_start_button.get_text() != "Link Start!":
             log.warning("启动按钮状态与脚本线程不一致，已恢复为空闲状态后继续定时启动")
             self._on_script_finished()
-        self.start_and_stop_tasks()
+        self.start_run(run_config_for_request(cfg, request))
 
     def _on_script_finished(self):
         # 自然结束只做 UI 收尾；不要复用“手动停止”入口，否则会重复触发窗口清理。
@@ -744,13 +737,13 @@ class FarmingInterfaceLeft(QWidget):
                 # 递归处理子部件的子部件（如布局中的嵌套控件）
                 self._enable_setting(child)
 
-    def create_and_start_script(self):
+    def create_and_start_script(self, run: RunConfig):
         try:
             msg = "开始进行所有任务"
             log.info(msg)
             ui_log_dispatcher.clear()
             # 启动脚本线程
-            self.my_script = my_script_task()
+            self.my_script = my_script_task(run_config=run)
             # 设置脚本线程为守护(当程序被关闭，一起停止)
             self.my_script.daemon = True
             self.my_script.finished.connect(mediator.script_finished.emit)
