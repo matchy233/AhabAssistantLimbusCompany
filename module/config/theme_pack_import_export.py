@@ -86,13 +86,14 @@ def _import_theme_pack_weight_data(
         log.error(invalid_data_message or f"队伍 {team_num} 的导入数据不是字典")
         return False
 
-    yaml = YAML()
+    if not theme_list.writable:
+        log.error("当前进程不写用户配置，无法导入主题包权重")
+        return False
+
     target_path, existing_data = _load_existing_theme_pack_weight(team_num)
     merged_data = _deep_merge_dicts(existing_data, import_data)
 
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(target_path, "w", encoding="utf-8") as file:
-        yaml.dump(merged_data, file)
+    theme_list.save_config(target_path, merged_data)
 
     if success_message:
         log.info(success_message)

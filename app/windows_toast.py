@@ -32,7 +32,7 @@ except ImportError:
         )
 
 try:
-    from ..module.config import cfg
+    from ..module.config import cfg, init_config
     from ..module.logger import log  # 正常导入方式
 except ImportError:
     # 如果作为脚本直接运行，使用绝对路径
@@ -40,7 +40,7 @@ except ImportError:
     import sys
 
     sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from module.config import cfg
+    from module.config import cfg, init_config
     from module.logger import log
 
 import sys
@@ -288,6 +288,7 @@ def send_toast(
 
 
 if __name__ == "__main__":
+    init_config(writable=False)
     send_toast(
         "运行结束",
         ["第一行", "第二行", "第三行"],
