@@ -1,3 +1,4 @@
+import copy
 import datetime
 from pathlib import Path
 from typing import Optional
@@ -8,6 +9,20 @@ from ruamel.yaml import YAML
 from module.config import TeamSetting, cfg, theme_list
 from module.logger import log
 from utils.file_utils import sanitize_filename
+
+
+TEAM_STATS_FIELDS = (
+    "total_mirror_time_hard",
+    "mirror_hard_count",
+    "total_mirror_time_normal",
+    "mirror_normal_count",
+)
+
+
+def keep_name_and_stats(team_setting: TeamSetting, current: TeamSetting) -> None:
+    """把 current 的备注名和统计写回 team_setting，换掉一支队伍的设置时这两样不跟着换"""
+    for field in ("remark_name", *TEAM_STATS_FIELDS):
+        setattr(team_setting, field, copy.deepcopy(getattr(current, field)))
 
 
 def generate_team_export_filename(team_num: int) -> str:
@@ -24,33 +39,24 @@ def generate_team_export_filename(team_num: int) -> str:
         return f"team_settings_team_{team_num}_{date_str}.yaml"
 
 
-def export_team_settings(team_num: int, file_path: str) -> bool:
-    """导出队伍设置到 YAML 文件"""
+def export_team_settings(
+    team_num: int, team_setting: TeamSetting, theme_pack_weight: Optional[dict], file_path: str
+) -> bool:
+    """导出队伍设置到 YAML 文件；theme_pack_weight 为 None 时导出队伍已保存的主题包权重"""
     try:
-        team_setting = cfg.config.teams.get(str(team_num))
-        if not team_setting:
-            log.error(f"队伍 {team_num} 未找到")
-            return False
-
         yaml = YAML()
         export_data = team_setting.model_dump()
 
         # 从导出中排除统计字段；team_number 表示游戏内编队编号，需要保留。
-        stats_fields = [
-            "total_mirror_time_hard",
-            "mirror_hard_count",
-            "total_mirror_time_normal",
-            "mirror_normal_count",
-        ]
-        for field in stats_fields:
+        for field in TEAM_STATS_FIELDS:
             export_data.pop(field, None)
 
         theme_pack_weight_path = theme_list.build_team_weight_path(team_num)
-        if Path(theme_pack_weight_path).exists():
+        if theme_pack_weight is None and Path(theme_pack_weight_path).exists():
             with open(theme_pack_weight_path, "r", encoding="utf-8") as f:
-                theme_pack_data = yaml.load(f)
-                if theme_pack_data:
-                    export_data["custom_theme_pack_weight"] = theme_pack_data
+                theme_pack_weight = yaml.load(f)
+        if theme_pack_weight:
+            export_data["custom_theme_pack_weight"] = theme_pack_weight
 
         with open(file_path, "w", encoding="utf-8") as f:
             yaml.dump(export_data, f)

@@ -43,6 +43,7 @@ class ProductionModule(QWidget):
         super().__init__()
 
         self.worker = None
+        self.failed = False
 
         # 关闭时删除自身，不影响其他窗口/应用
         self.setAttribute(Qt.WA_DeleteOnClose, True)
@@ -109,6 +110,7 @@ class ProductionModule(QWidget):
             self.worker.initialization_complete.connect(self.on_initialization_complete)
             self.worker.on_waiting_occurred.connect(self.on_waiting_occurred)
             self.worker.start()
+            self.failed = False
             stop_msg = self.tr("中止工作")
             self.start_stop_button.setText(stop_msg)
             self.log_text.append("正在初始化游戏...")
@@ -117,24 +119,27 @@ class ProductionModule(QWidget):
 
     def on_initialization_complete(self):
         """当初始化完成时调用"""
+        self.failed = False  # 设置窗口出错后仍会继续运行
         self.log_text.append("游戏初始化完成，开始工作")
         self.status_label.setText("状态：工作中...")
 
     def on_production_finished(self):
         self.log_text.append("工作线程已停止")
         self.start_stop_button.setText(self.start_msg)
-        self.status_label.setText("状态：已停止")
+        self.kill_game_box.setDisabled(False)
+        if not self.failed:
+            self.status_label.setText("状态：已停止")
 
     def stop_production(self):
         """停止工作工作线程"""
         if self.worker.isRunning():
+            self.failed = False
             self.log_text.append("中止：等待工作线程停止...")
             self.worker.stop()
             self.worker.wait(1000)  # 等待1秒
             if self.worker.isRunning():
                 self.worker.terminate()
                 self.worker.wait(1000)
-            self.kill_game_box.setDisabled(False)
             if cfg.set_reduce_miscontact and not cfg.simulator:
                 screen.reset_win()
             auto.clear_img_cache()
@@ -159,6 +164,7 @@ class ProductionModule(QWidget):
 
     def on_error_occurred(self, error_msg):
         """当发生错误时调用"""
+        self.failed = True
         self.status_label.setText(f"状态：错误 - {error_msg[:50]}...")
         self.log_text.append(f"错误: {error_msg}")
         log.error(f"生产错误: {error_msg}")

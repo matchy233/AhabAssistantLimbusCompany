@@ -1,5 +1,6 @@
 import base64
 import datetime
+import io
 from pathlib import Path
 
 from ruamel.yaml import YAML
@@ -22,25 +23,15 @@ def generate_theme_pack_export_filename(team_num: int) -> str:
     return f"theme_pack_weight_team_{team_num}_{date_str}.yaml"
 
 
-def export_theme_pack_weight(team_num: int, file_path: str) -> bool:
+def export_theme_pack_weight(team_num: int, theme_pack_data: dict, file_path: str) -> bool:
     """导出主题包权重到 YAML 文件。"""
     try:
-        theme_pack_weight_path = theme_list.build_team_weight_path(team_num)
-
-        if not Path(theme_pack_weight_path).exists():
-            log.error(f"队伍 {team_num} 的主题包权重文件未找到")
-            return False
-
-        yaml = YAML()
-        with open(theme_pack_weight_path, "r", encoding="utf-8") as file:
-            theme_pack_data = yaml.load(file)
-
         if not theme_pack_data:
-            log.error(f"队伍 {team_num} 的主题包权重文件为空")
+            log.error(f"队伍 {team_num} 的主题包权重为空")
             return False
 
         with open(file_path, "w", encoding="utf-8") as file:
-            yaml.dump(theme_pack_data, file)
+            YAML().dump(theme_pack_data, file)
 
         log.info(f"已导出队伍 {team_num} 的主题包权重到 {file_path}")
         return True
@@ -122,22 +113,16 @@ def import_theme_pack_weight(file_path: str, team_num: int) -> bool:
         return False
 
 
-def export_theme_pack_weight_to_base64(team_num: int) -> str | None:
+def export_theme_pack_weight_to_base64(team_num: int, theme_pack_data: dict) -> str | None:
     """导出主题包权重为 Base64 配置码。"""
     try:
-        theme_pack_weight_path = theme_list.build_team_weight_path(team_num)
-        if not Path(theme_pack_weight_path).exists():
-            log.error(f"队伍 {team_num} 的主题包权重文件未找到")
+        if not theme_pack_data:
+            log.error(f"队伍 {team_num} 的主题包权重为空")
             return None
 
-        with open(theme_pack_weight_path, "r", encoding="utf-8") as file:
-            yaml_content = file.read()
-
-        if not yaml_content.strip():
-            log.error(f"队伍 {team_num} 的主题包权重文件为空")
-            return None
-
-        encoded = base64.b64encode(yaml_content.encode("utf-8")).decode("ascii")
+        buffer = io.StringIO()
+        YAML().dump(theme_pack_data, buffer)
+        encoded = base64.b64encode(buffer.getvalue().encode("utf-8")).decode("ascii")
         log.info(f"已导出队伍 {team_num} 的主题包权重为配置码")
         return encoded
     except Exception as exc:

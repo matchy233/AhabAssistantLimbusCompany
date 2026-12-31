@@ -1020,10 +1020,7 @@ class ThemePackSettingDialog(FramelessDialog):
         )
 
         if file_path:
-            # 先保存当前配置以确保导出获取最新数据
-            theme_list.save_config(path=self.save_path, config_data=self.config_data)
-
-            success = export_theme_pack_weight(team_num, file_path)
+            success = export_theme_pack_weight(team_num, self.config_data, file_path)
             if success:
                 BaseInfoBar.success(
                     title=self.tr("导出成功"),
@@ -1117,9 +1114,8 @@ class ThemePackSettingDialog(FramelessDialog):
         """导出主题包权重为配置码并复制到剪贴板"""
         if not self.is_team_specific:
             return
-        theme_list.save_config(path=self.save_path, config_data=self.config_data)
         team_num = self._extract_team_num_from_path()
-        code = export_theme_pack_weight_to_base64(team_num)
+        code = export_theme_pack_weight_to_base64(team_num, self.config_data)
         if code:
             QApplication.clipboard().setText(code)
             BaseInfoBar.success(title=self.tr("导出成功"), content=self.tr("配置码已复制到剪贴板"),

@@ -54,6 +54,7 @@ class InfiniteBattles(QWidget):
         super().__init__()
 
         self.worker = None
+        self.failed = False
 
         # 关闭时删除自身，不影响其他窗口/应用
         self.setAttribute(Qt.WA_DeleteOnClose, True)
@@ -140,6 +141,7 @@ class InfiniteBattles(QWidget):
             self.worker.error_occurred.connect(self.on_error_occurred)
             self.worker.initialization_complete.connect(self.on_initialization_complete)
             self.worker.start()
+            self.failed = False
             self.start_stop_button.setText(self.tr("停止战斗"))
             self.log_text.append("正在初始化游戏...")
             self.status_label.setText("状态：初始化中...")
@@ -149,17 +151,23 @@ class InfiniteBattles(QWidget):
 
     def on_initialization_complete(self):
         """当初始化完成时调用"""
+        self.failed = False  # 设置窗口出错后仍会继续运行
         self.log_text.append("游戏初始化完成，开始战斗")
         self.status_label.setText(self.tr("状态：战斗中..."))
 
     def on_battle_finished(self):
         self.log_text.append("战斗线程已停止")
         self.start_stop_button.setText("开始战斗")
-        self.status_label.setText("状态：已停止")
+        self.defense_box.setDisabled(False)
+        self.defense_on_turn1_box.setDisabled(False)
+        self.not_choose_event_box.setDisabled(False)
+        if not self.failed:
+            self.status_label.setText("状态：已停止")
 
     def stop_battle(self):
         """停止战斗工作线程"""
         if self.worker.isRunning():
+            self.failed = False
             self.log_text.append("中止：等待战斗线程停止...")
             if self.worker.background_click is False:
                 cfg.set_value("background_click", False)
@@ -169,9 +177,6 @@ class InfiniteBattles(QWidget):
                 self.worker.terminate()
                 self.worker.wait(1000)
                 auto.reset_safety_locks()
-            self.defense_box.setDisabled(False)
-            self.defense_on_turn1_box.setDisabled(False)
-            self.not_choose_event_box.setDisabled(False)
             screen.reset_win()
             auto.clear_img_cache()
 
@@ -195,6 +200,7 @@ class InfiniteBattles(QWidget):
 
     def on_error_occurred(self, error_msg):
         """当发生错误时调用"""
+        self.failed = True
         self.status_label.setText(f"状态：错误 - {error_msg[:50]}...")
         self.log_text.append(f"错误: {error_msg}")
         log.error(f"战斗错误: {error_msg}")

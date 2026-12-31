@@ -39,8 +39,9 @@ from qframelesswindow.titlebar.title_bar_buttons import TitleBarButtonState
 from app import AnnouncementStatus, mediator
 from app.announcement_board import AnnouncementBoard, AnnouncementThread
 from app.card.messagebox_custom import MessageBoxConfirm, MessageBoxWarning
+from app.common.fluent_tooltip import install_fluent_tooltips
 from app.common.font_manager import font_manager
-from app.common.theme import TITLE_BAR_HEIGHT, render_qss, theme_palette
+from app.common.theme import TITLE_BAR_HEIGHT, Spacing, render_qss, theme_palette
 from app.common.ui_config import apply_font_config
 from app.custom_pivot import FullWidthPivot
 from app.farming_interface import FarmingInterface
@@ -93,9 +94,11 @@ class MainWindow(FramelessWindow):
 
         # 应用全局字体配置
         apply_font_config()
+        install_fluent_tooltips(QApplication.instance())
 
         self.setTitleBar(FluentTitleBar(self))
         self.titleBar.setFixedHeight(TITLE_BAR_HEIGHT)
+        self.titleBar.hBoxLayout.insertSpacing(0, Spacing.XL)
         self.setWindowIcon(QIcon("./assets/logo/my_icon_256X256.ico"))
         self.setWindowTitle(f"Ahab Assistant Limbus Company - {cfg.version}")
         self.setObjectName("MainWindow")
@@ -124,9 +127,9 @@ class MainWindow(FramelessWindow):
         self.resource_sync_status_label.setTextColor(theme_palette(False).attention, theme_palette(True).attention)
         self.resource_sync_status_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.resource_sync_status_label.hide()
-        self.titleBar.hBoxLayout.insertWidget(2, self.resource_sync_status_label, 0, Qt.AlignLeft)
+        self.titleBar.hBoxLayout.insertWidget(3, self.resource_sync_status_label, 0, Qt.AlignLeft)
 
-        self.resize(1080, 600)
+        self.resize(1080, min(780, QApplication.primaryScreen().availableGeometry().height()))
         # 恢复窗口位置
         saved_x = cfg.get_value("window_position_x", None)
         saved_y = cfg.get_value("window_position_y", None)
@@ -184,11 +187,12 @@ class MainWindow(FramelessWindow):
         # self.addSubInterface(self.team_setting, 'team_setting', '队伍设置')
 
         self.HBoxLayout.addWidget(self.pivot)
-        self.vBoxLayout.addSpacing(10)
+        self.vBoxLayout.setSpacing(0)
         self.vBoxLayout.addLayout(self.HBoxLayout, 0)
+        self.vBoxLayout.addSpacing(Spacing.L)
         self.vBoxLayout.addWidget(self.stackedWidget)
-        self.vBoxLayout.setContentsMargins(30, 20, 30, 0)
-        self.pivot.setMaximumHeight(50)
+        # 标题栏浮在窗口上、不在布局里，顶部边距要先让出它的高度
+        self.vBoxLayout.setContentsMargins(Spacing.XL, self.titleBar.height() + Spacing.M, Spacing.XL, Spacing.XL)
 
         # Tab 切换逻辑：点击 Tab 时切换对应页面
         self.pivot.currentItemChanged.connect(lambda k: self.stackedWidget.setCurrentWidget(self.findChild(QWidget, k)))
@@ -497,42 +501,36 @@ class MainWindow(FramelessWindow):
         cfg.set_value("window_position_x", self.x())
         cfg.set_value("window_position_y", self.y())
 
-        if (
-            self.farming_interface.interface_left.my_script is not None
-            and self.farming_interface.interface_left.my_script.isRunning()
-        ):
+        script = self.farming_interface.interface_left.my_script
+        script_running = script is not None and script.isRunning()
+        tools = self.tools_interface.tools
+        if script_running or tools:
             # 确保窗口可见，以便正确显示确认对话框
             if not self.isVisible():
                 self.showNormal()
                 self.raise_()
                 self.activateWindow()
 
-            message_box = MessageBoxConfirm(
-                self.tr("有正在进行的任务"),
-                self.tr("脚本正在运行中，确定要退出程序吗？"),
-                self.window(),
-            )
-            if message_box.exec():
-                self.farming_interface.interface_left.my_script.terminate()
+            if script_running and tools:
+                title = self.tr("有正在进行的任务和工具")
+                content = self.tr("脚本和工具正在运行中，确定要退出程序吗？")
+            elif script_running:
+                title = self.tr("有正在进行的任务")
+                content = self.tr("脚本正在运行中，确定要退出程序吗？")
             else:
+                title = self.tr("有正在运行的工具")
+                content = self.tr("有工具正在运行中，确定要退出程序吗？")
+            if not MessageBoxConfirm(title, content, self.window()).exec():
                 e.ignore()
                 return
 
-        if self.tools_interface.tools:
-            message_box = MessageBoxConfirm(
-                self.tr("有正在运行的工具"),
-                self.tr("有工具正在运行中，确定要退出程序吗？"),
-                self.window(),
-            )
-            if message_box.exec():
-                for tool in self.tools_interface.tools.values():
-                    if isinstance(tool.w, QWidget):
-                        tool.w.close()
-                    elif isinstance(tool.w, QThread):
-                        tool.w.terminate()
-            else:
-                e.ignore()
-                return
+            if script_running:
+                script.terminate()
+            for tool in list(tools.values()):
+                if isinstance(tool.w, QWidget):
+                    tool.w.close()
+                elif isinstance(tool.w, QThread):
+                    tool.w.terminate()
         return super().closeEvent(e)
 
     def changeEvent(self, event):
@@ -557,10 +555,16 @@ class MainWindow(FramelessWindow):
     def add_and_switch_to_page(self, target: str):
         try:
             num = int(re.search(r"team(\d+)_setting", target).group(1))
-            if "team_setting" in list(self.pivot.items.keys()):
+            page = self.findChild(TeamSettingCard, "team_setting")
+            # 没改过的页面总是重建：打开期间这支队伍可能被粘贴或重新编号，旧页面的内容已经不对
+            if page is not None and not page.has_unsaved_changes():
+                self.close_setting_page()
+                page = None
+            if page is not None:
                 list(self.pivot.items.values())[-1].click()
-                message = self.tr("存在未保存的队伍设置")
-                mediator.warning.emit(message)
+                if page.team_num != num:
+                    message = self.tr("存在未保存的队伍设置")
+                    mediator.warning.emit(message)
                 self.pivot.setCurrentItem("team_setting")
             else:
                 """切换页面（带越界保护）"""

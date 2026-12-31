@@ -263,7 +263,7 @@
     <message>
         <location filename="../app/page_card.py" line="379"/>
         <source>不自动兑换脑啡肽 (?)</source>
-        <translation>Skip Auto Enkephalin Module Assembly (?)</translation>
+        <translation>Skip Auto Module Assembly (?)</translation>
     </message>
     <message>
         <location filename="../app/page_card.py" line="380"/>
@@ -934,6 +934,11 @@ Right-click to save this setting as the default.</translation>
         <translation type="vanished">Screenshot performance test failed</translation>
     </message>
     <message>
+        <location filename="../app/tools_interface.py" line="108"/>
+        <source>请先停止图式构筑，再打开其他小工具</source>
+        <translation>Stop Schemacraft before opening another tool.</translation>
+    </message>
+    <message>
         <location filename="../app/tools_interface.py" line="145"/>
         <source>截图完成</source>
         <translation>Screenshot captured.</translation>
@@ -948,9 +953,25 @@ Right-click to save this setting as the default.</translation>
         <source>请确保LimbusCompany正在运行</source>
         <translation>Make sure Limbus Company is running.</translation>
     </message>
+    <message>
+        <location filename="../app/farming_interface.py" line="708"/>
+        <location filename="../app/tools_interface.py" line="107"/>
+        <source>图式构筑正在运行</source>
+        <translation>Schemacraft Is Running</translation>
+    </message>
+    <message>
+        <location filename="../app/farming_interface.py" line="709"/>
+        <source>请先停止图式构筑，再启动任务</source>
+        <translation>Stop Schemacraft before starting tasks.</translation>
+    </message>
 </context>
 <context>
     <name>BaseLabel</name>
+    <message>
+        <location filename="../app/farming_interface.py" line="466"/>
+        <source>窗口设置</source>
+        <translation>Window Settings</translation>
+    </message>
     <message>
         <location filename="../app/farming_interface.py" line="495"/>
         <source>之后</source>
@@ -1190,6 +1211,11 @@ Right-click to save this setting as the default.</translation>
 </context>
 <context>
     <name>CheckBoxWithButton</name>
+    <message>
+        <location filename="../app/farming_interface.py" line="497"/>
+        <source>都是你的错，以实玛利！</source>
+        <translation>The fault lies with you, Ishmael!</translation>
+    </message>
     <message>
         <location filename="../app/farming_interface.py" line="449"/>
         <source>窗口设置</source>
@@ -1502,6 +1528,11 @@ Right-click to save this setting as the default.</translation>
         <translation>Clear Run History</translation>
     </message>
     <message>
+        <location filename="../app/team_setting_card.py" line="1599"/>
+        <source>将清除该队伍的镜牢次数和用时，无法恢复，是否继续？</source>
+        <translation>This will permanently clear this team&apos;s Mirror Dungeon run counts and clear times. Continue?</translation>
+    </message>
+    <message>
         <location filename="../app/team_setting_card.py" line="1600"/>
         <source>总镜牢次数: </source>
         <translation>Total runs: </translation>
@@ -1715,6 +1746,14 @@ The code will overwrite your current team settings.</translation>
     </message>
 </context>
 <context>
+    <name>FarmingInterfaceRight</name>
+    <message>
+        <location filename="../app/farming_interface.py" line="1028"/>
+        <source>任务开始后，日志显示在这里</source>
+        <translation>Logs appear here once a task starts</translation>
+    </message>
+</context>
+<context>
     <name>HotketInputCard</name>
     <message>
         <location filename="../app/base_combination.py" line="1418"/>
@@ -1735,6 +1774,11 @@ The code will overwrite your current team settings.</translation>
         <location filename="../app/base_combination.py" line="1422"/>
         <source>按下键盘以设置快捷键, 部分特殊按键可能无法使用</source>
         <translation>Press a key to set the shortcut. Some special keys may be unavailable.</translation>
+    </message>
+    <message>
+        <location filename="../app/base_combination.py" line="1527"/>
+        <source>已被「{0}」使用，请换一个快捷键</source>
+        <translation>Already used by &quot;{0}&quot;. Choose another shortcut.</translation>
     </message>
 </context>
 <context>
@@ -1996,6 +2040,16 @@ The code will overwrite your current team settings.</translation>
         <translation>Exit</translation>
     </message>
     <message>
+        <location filename="../app/my_app.py" line="516"/>
+        <source>有正在进行的任务和工具</source>
+        <translation>Task and Tools Running</translation>
+    </message>
+    <message>
+        <location filename="../app/my_app.py" line="517"/>
+        <source>脚本和工具正在运行中，确定要退出程序吗？</source>
+        <translation>A script and tools are running. Do you want to exit AALC?</translation>
+    </message>
+    <message>
         <location filename="../app/my_app.py" line="511"/>
         <source>有正在进行的任务</source>
         <translation>Task in Progress</translation>
@@ -2095,6 +2149,11 @@ To hide this notice, turn off “HDR Detection Warning” in Settings &gt; Exper
         <source>取消</source>
         <translation>Cancel</translation>
     </message>
+    <message>
+        <location filename="../app/card/messagebox_custom.py" line="344"/>
+        <source>早于 {0} 的日期会按 {0} 保存</source>
+        <translation>Dates before {0} are saved as {0}</translation>
+    </message>
 </context>
 <context>
     <name>MessageBoxEdit</name>
@@ -2136,8 +2195,8 @@ To hide this notice, turn off “HDR Detection Warning” in Settings &gt; Exper
     </message>
     <message>
         <location filename="../app/card/messagebox_custom.py" line="93"/>
-        <source>好的</source>
-        <translation>OK</translation>
+        <source>暂不更新</source>
+        <translation>Not Now</translation>
     </message>
     <message>
         <location filename="../app/card/messagebox_custom.py" line="94"/>
@@ -2169,14 +2228,19 @@ To hide this notice, turn off “HDR Detection Warning” in Settings &gt; Exper
         <translation>Nickname</translation>
     </message>
     <message>
-        <location filename="../app/page_card.py" line="416"/>
-        <source>编队1</source>
-        <translation>Team 1</translation>
+        <location filename="../app/base_combination.py" line="270"/>
+        <source>出战顺序</source>
+        <translation>Run order</translation>
     </message>
     <message>
-        <location filename="../app/page_card.py" line="635"/>
-        <source>编队</source>
-        <translation>Team</translation>
+        <location filename="../app/base_combination.py" line="431"/>
+        <source>撤销</source>
+        <translation>Undo</translation>
+    </message>
+    <message>
+        <location filename="../app/base_combination.py" line="430"/>
+        <source>编队{0}</source>
+        <translation>Team {0}</translation>
     </message>
 </context>
 <context>
@@ -2371,19 +2435,14 @@ To hide this notice, turn off “HDR Detection Warning” in Settings &gt; Exper
         <source>高级设置</source>
         <translation>Advanced</translation>
     </message>
-    <message>
-        <location filename="../app/page_card.py" line="565"/>
-        <source>镜 牢 进 度 </source>
-        <translation>MD Progress</translation>
-    </message>
 </context>
 <context>
     <name>PageMirror</name>
     <message>
         <location filename="../app/page_card.py" line="570"/>
         <location filename="../app/page_card.py" line="588"/>
-        <source>镜 牢 进 度 ( 普 通 ) </source>
-        <translation>MD Progress (Normal)</translation>
+        <source>镜牢进度（普通）：</source>
+        <translation>MD Progress (Normal): </translation>
     </message>
     <message>
         <location filename="../app/page_card.py" line="664"/>
@@ -2474,8 +2533,8 @@ Use the default values and continue?</translation>
     <message>
         <location filename="../app/page_card.py" line="567"/>
         <location filename="../app/page_card.py" line="586"/>
-        <source>镜 牢 进 度 ( 困 难 ) </source>
-        <translation>MD Progress (Hard)</translation>
+        <source>镜牢进度（困难）：</source>
+        <translation>MD Progress (Hard): </translation>
     </message>
 </context>
 <context>
@@ -2599,11 +2658,6 @@ Use the default values and continue?</translation>
     <message>
         <source>蓝叠或其他模拟器的 ADB 主机名/IP；远程连接时填写远程设备地址</source>
         <translation type="vanished">ADB hostname or IP address for BlueStacks or another emulator. For remote connections, enter the remote device address.</translation>
-    </message>
-    <message>
-        <location filename="../app/base_combination.py" line="977"/>
-        <source>配置无效</source>
-        <translation>Invalid Configuration</translation>
     </message>
 </context>
 <context>
@@ -3289,6 +3343,16 @@ Upon entry, gain 1 Dark Vestige, \yellow{1 Faint Vestige}, and \yellow{1 Twinkli
         <translation>Save</translation>
     </message>
     <message>
+        <location filename="../app/team_setting_card.py" line="563"/>
+        <source>存在未保存修改</source>
+        <translation>Unsaved Changes</translation>
+    </message>
+    <message>
+        <location filename="../app/team_setting_card.py" line="564"/>
+        <source>关闭后将丢失未保存的修改，是否继续？</source>
+        <translation>Closing will discard your unsaved changes. Continue?</translation>
+    </message>
+    <message>
         <location filename="../app/team_setting_card.py" line="512"/>
         <source>导出队伍设置</source>
         <translation>Export Team Settings</translation>
@@ -3355,8 +3419,8 @@ Upon entry, gain 1 Dark Vestige, \yellow{1 Faint Vestige}, and \yellow{1 Twinkli
     </message>
     <message>
         <location filename="../app/team_setting_card.py" line="582"/>
-        <source>队伍设置已导入并应用</source>
-        <translation>Team settings imported and applied.</translation>
+        <source>点击「保存」后生效</source>
+        <translation>Click Save to apply the imported settings.</translation>
     </message>
     <message>
         <location filename="../app/team_setting_card.py" line="201"/>
