@@ -52,6 +52,7 @@ class ThemePalette:
     border: QColor
     border_strong: QColor
     attention: QColor
+    highlight: QColor
 
 
 def _light_palette() -> ThemePalette:
@@ -70,6 +71,7 @@ def _light_palette() -> ThemePalette:
         border=QColor(0, 0, 0, 46),
         border_strong=QColor("#c0c0c0"),
         attention=QColor("#dc2626"),
+        highlight=QColor("#8a6500"),
     )
 
 
@@ -89,6 +91,7 @@ def _dark_palette() -> ThemePalette:
         border=QColor(255, 255, 255, 51),
         border_strong=QColor("#545454"),
         attention=QColor("#f87171"),
+        highlight=QColor("#d8a300"),
     )
 
 
@@ -97,6 +100,12 @@ def theme_palette(is_dark: bool | None = None) -> ThemePalette:
     if is_dark is None:
         is_dark = isDarkTheme()
     return _dark_palette() if is_dark else _light_palette()
+
+
+def attention_markup(text: str) -> str:
+    # 文案和翻译里用 <font color=red> 标出要提醒的字。纯红只点亮红色子像素，ClearType 下比白字糊，
+    # 深色底上对比度也只有 3.5:1，所以显示时换成当前主题的 attention 色
+    return text.replace("color=red", f"color={theme_palette().attention.name()}")
 
 
 # 强调色
