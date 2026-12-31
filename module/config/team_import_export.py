@@ -1,5 +1,4 @@
 import datetime
-from pathlib import Path
 from typing import Optional
 
 from pydantic import ValidationError
@@ -45,12 +44,9 @@ def export_team_settings(team_num: int, file_path: str) -> bool:
         for field in stats_fields:
             export_data.pop(field, None)
 
-        theme_pack_weight_path = theme_list.build_team_weight_path(team_num)
-        if Path(theme_pack_weight_path).exists():
-            with open(theme_pack_weight_path, "r", encoding="utf-8") as f:
-                theme_pack_data = yaml.load(f)
-                if theme_pack_data:
-                    export_data["custom_theme_pack_weight"] = theme_pack_data
+        theme_pack_data = theme_list.load_team_weight_config(team_num)
+        if theme_pack_data:
+            export_data["custom_theme_pack_weight"] = theme_pack_data
 
         with open(file_path, "w", encoding="utf-8") as f:
             yaml.dump(export_data, f)
@@ -89,7 +85,7 @@ def import_team_settings(file_path: str, team_num: int) -> tuple[Optional[TeamSe
             team_setting = TeamSetting(**data)
             return team_setting, theme_pack_weight, []
         except ValidationError as e:
-            missing_fields = [err["loc"][0] for err in e.errors() if err["type"] == "missing"]
+            missing_fields = [str(err["loc"][0]) for err in e.errors() if err["type"] == "missing"]
             if missing_fields:
                 # 使用 model_construct 为缺失字段创建默认值
                 team_setting = TeamSetting.model_construct(**data)
@@ -104,16 +100,14 @@ def import_team_settings(file_path: str, team_num: int) -> tuple[Optional[TeamSe
 
 def apply_team_settings(team_num: int, team_setting: TeamSetting, theme_pack_weight: Optional[dict]) -> None:
     """应用导入的队伍设置到配置"""
+    if not cfg.is_writable or (theme_pack_weight and not theme_list.is_writable):
+        log.error(f"当前进程为只读配置模式，禁止导入并持久化队伍 {team_num} 的设置")
+        raise PermissionError("当前进程为只读配置模式，无法导入并持久化队伍设置")
+
     cfg.config.teams[str(team_num)] = team_setting
 
     if theme_pack_weight:
-        theme_pack_weight_path = Path(theme_list.build_team_weight_path(team_num))
-        theme_pack_weight_path.parent.mkdir(parents=True, exist_ok=True)
-
-        yaml = YAML()
-        with open(theme_pack_weight_path, "w", encoding="utf-8") as f:
-            yaml.dump(theme_pack_weight, f)
-
+        theme_list.save_team_weight_config(team_num, theme_pack_weight)
         log.info(f"已创建/更新队伍 {team_num} 的主题包权重文件")
 
     cfg.save()

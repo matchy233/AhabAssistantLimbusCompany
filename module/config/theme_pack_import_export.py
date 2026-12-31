@@ -1,6 +1,7 @@
 import base64
+import binascii
 import datetime
-from pathlib import Path
+import io
 
 from ruamel.yaml import YAML
 
@@ -25,20 +26,16 @@ def generate_theme_pack_export_filename(team_num: int) -> str:
 def export_theme_pack_weight(team_num: int, file_path: str) -> bool:
     """导出主题包权重到 YAML 文件。"""
     try:
-        theme_pack_weight_path = theme_list.build_team_weight_path(team_num)
-
-        if not Path(theme_pack_weight_path).exists():
+        theme_pack_data = theme_list.load_team_weight_config(team_num)
+        if theme_pack_data is None:
             log.error(f"队伍 {team_num} 的主题包权重文件未找到")
             return False
-
-        yaml = YAML()
-        with open(theme_pack_weight_path, "r", encoding="utf-8") as file:
-            theme_pack_data = yaml.load(file)
 
         if not theme_pack_data:
             log.error(f"队伍 {team_num} 的主题包权重文件为空")
             return False
 
+        yaml = YAML()
         with open(file_path, "w", encoding="utf-8") as file:
             yaml.dump(theme_pack_data, file)
 
@@ -60,18 +57,9 @@ def _deep_merge_dicts(existing: dict, import_data: dict) -> dict:
     return result
 
 
-def _load_existing_theme_pack_weight(team_num: int) -> tuple[Path, dict]:
+def _load_existing_theme_pack_weight(team_num: int) -> dict:
     """加载队伍当前的主题包权重数据。"""
-    yaml = YAML()
-    target_path = Path(theme_list.build_team_weight_path(team_num))
-
-    if not target_path.exists():
-        return target_path, {}
-
-    with open(target_path, "r", encoding="utf-8") as file:
-        existing_data = yaml.load(file) or {}
-
-    return target_path, existing_data
+    return theme_list.load_team_weight_config(team_num) or {}
 
 
 def _import_theme_pack_weight_data(
@@ -82,17 +70,17 @@ def _import_theme_pack_weight_data(
     invalid_data_message: str | None = None,
 ) -> bool:
     """将导入的主题包权重合并到目标队伍并保存。"""
+    if not theme_list.is_writable:
+        log.error(f"当前进程为只读配置模式，禁止导入并持久化队伍 {team_num} 的主题包权重")
+        return False
+
     if not isinstance(import_data, dict):
         log.error(invalid_data_message or f"队伍 {team_num} 的导入数据不是字典")
         return False
 
-    yaml = YAML()
-    target_path, existing_data = _load_existing_theme_pack_weight(team_num)
+    existing_data = _load_existing_theme_pack_weight(team_num)
     merged_data = _deep_merge_dicts(existing_data, import_data)
-
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(target_path, "w", encoding="utf-8") as file:
-        yaml.dump(merged_data, file)
+    theme_list.save_team_weight_config(team_num, merged_data)
 
     if success_message:
         log.info(success_message)
@@ -102,6 +90,10 @@ def _import_theme_pack_weight_data(
 
 def import_theme_pack_weight(file_path: str, team_num: int) -> bool:
     """从 YAML 文件导入主题包权重。"""
+    if not theme_list.is_writable:
+        log.error(f"当前进程为只读配置模式，禁止导入并持久化队伍 {team_num} 的主题包权重")
+        return False
+
     try:
         yaml = YAML()
         with open(file_path, "r", encoding="utf-8") as file:
@@ -125,13 +117,19 @@ def import_theme_pack_weight(file_path: str, team_num: int) -> bool:
 def export_theme_pack_weight_to_base64(team_num: int) -> str | None:
     """导出主题包权重为 Base64 配置码。"""
     try:
-        theme_pack_weight_path = theme_list.build_team_weight_path(team_num)
-        if not Path(theme_pack_weight_path).exists():
+        theme_pack_data = theme_list.load_team_weight_config(team_num)
+        if theme_pack_data is None:
             log.error(f"队伍 {team_num} 的主题包权重文件未找到")
             return None
 
-        with open(theme_pack_weight_path, "r", encoding="utf-8") as file:
-            yaml_content = file.read()
+        if not theme_pack_data:
+            log.error(f"队伍 {team_num} 的主题包权重文件为空")
+            return None
+
+        yaml = YAML()
+        buffer = io.StringIO()
+        yaml.dump(theme_pack_data, buffer)
+        yaml_content = buffer.getvalue()
 
         if not yaml_content.strip():
             log.error(f"队伍 {team_num} 的主题包权重文件为空")
@@ -147,10 +145,14 @@ def export_theme_pack_weight_to_base64(team_num: int) -> str | None:
 
 def import_theme_pack_weight_from_base64(base64_str: str, team_num: int) -> bool:
     """从 Base64 配置码导入主题包权重。"""
+    if not theme_list.is_writable:
+        log.error(f"当前进程为只读配置模式，禁止导入并持久化队伍 {team_num} 的主题包权重")
+        return False
+
     try:
         try:
             yaml_content = base64.b64decode(base64_str).decode("utf-8")
-        except (base64.binascii.Error, UnicodeDecodeError) as exc:
+        except (binascii.Error, UnicodeDecodeError) as exc:
             log.error(f"配置码解码失败: {exc}")
             return False
 

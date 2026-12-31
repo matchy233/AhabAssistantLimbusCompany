@@ -589,7 +589,20 @@ class TeamSettingCard(QFrame):
         confirm = MessageBoxConfirm(self.tr("确认导入"), self.tr("导入将覆盖当前队伍设置，是否继续？"), self.window())
 
         if confirm.exec():
-            apply_team_settings(self.team_num, team_setting, theme_pack_weight)
+            try:
+                apply_team_settings(self.team_num, team_setting, theme_pack_weight)
+            except PermissionError as exc:
+                BaseInfoBar.error(
+                    title=self.tr("导入失败"),
+                    content=str(exc),
+                    orient=Qt.Orientation.Horizontal,
+                    isClosable=True,
+                    position=InfoBarPosition.TOP,
+                    duration=3000,
+                    parent=self,
+                )
+                return
+
             self.team_setting = team_setting
             self.read_settings()
             self.refresh_starlight_select()

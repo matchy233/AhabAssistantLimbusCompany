@@ -958,6 +958,9 @@ class FarmingInterfaceRight(QWidget):
 
 
 if __name__ == "__main__":
+    from module.config import init_config
+
+    init_config(writable=False)
     app = QApplication(sys.argv)
     w = FarmingInterface()
     w.show()

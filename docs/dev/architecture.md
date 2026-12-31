@@ -24,8 +24,11 @@ AhabAssistantLimbusCompany 将界面代码留在 `app/`，把自动化、配置�
 
 ## 启动顺序与模块加载
 
-- `app/__init__.py` 不得在顶层导入 `module.config`。Python 导入任意 `app.*` 子模块都会先执行 `app/__init__.py`。如果它提前加载配置，`main.py` 导入 `app.common.log_dispatcher` 时就会在日志 handler 挂载前触发 `config.yaml` 加载，导致配置升级提示和空配置警告从 `logs/debugLog.log` 与界面日志栏同时丢失。该顺序由 `tests/test_startup_logging.py` 回归校验。
-- `main.py` 必须先完成 `SSLKEYLOGFILE` 清理、工作目录切换、Windows DPI 感知、`Logger(translator=translate_logger_message)` 与 `attach_ui_logging()`，随后再导入 `app.language_manager`、`app.my_app` 与 `module.config`。
+- `cfg` 与 `theme_list` 由应用入口通过 `module.config.init_config(writable=...)` 统一初始化，不再暴露公开的 `load()` 方法。导入 `module.config` 仅创建稳定的模块级访问对象，不读写文件、不起 `ConfigWriter` 写盘线程、不注册 `atexit`，也不做首次访问自动加载；初始化前访问配置数据会直接抛出 `RuntimeError`。
+- `writable` 是进程级持久化权限，初始化成功后锁定，禁止同进程重复初始化时隐式切换权限。同一安装目录下只有主桌面进程使用 `writable=True`；独立工具脚本（如 `scripts/match_steam_image.py`、`app/windows_toast.py`、`app/farming_interface.py` 调试入口）、桌面分身与任务子进程使用只读模式（`writable=False`）。只读进程对缺失配置、旧版本迁移、备份恢复与主题包权重同步均仅在内存生效，不创建写盘线程或 `atexit` 钩子，不改动用户配置文件与历史备份，且拒绝报告已持久化的导入操作（外部指定路径的导出不受影响）。
+- `main.py` 必须按以下顺序启动：清理 `SSLKEYLOGFILE`、`os.chdir` 切到程序目录并设置 Windows DPI 感知、挂好 `Logger(translator=translate_logger_message)` 与 `attach_ui_logging()`、检查 `pyuac` 管理员权限并完成必要提权、尝试向已有实例转发参数（转发成功直接退出）。确认当前进程为主桌面实例后再调用 `init_config(writable=True)`、读取 `zoom_scale`、创建 `QApplication` 并初始化语言与主窗口。这样既保证配置升级、备份恢复与空配置提示进入 `logs/debugLog.log` 和界面日志栏，又避免提权前进程或参数转发进程写入共享用户配置。
+- 配置路径在初始化时按当前工作目录解析为绝对路径，写盘线程与 `atexit` 注册推迟至基础配置与主题包全部准备并落盘之后；初始化失败时不暴露半初始化状态、不遗留写盘线程，修复文件后可重新初始化。
+- 模块顶层代码（含构造全局对象的 `__init__`）不得读取 `cfg` 或 `theme_list`，应在用到时读取。导入业务模块与主窗口模块不会触发配置读写，import 顺序不再敏感；但若在模块顶层读配置，会在入口调用 `init_config()` 之前直接抛出 `RuntimeError`。
 - `app/tools/__init__.py` 必须保持空白。调用方按需直接导入 `app.tools.manager` 或 `app.tools.ui_style`，避免只取样式函数时级联加载全部小工具窗口与 OCR 模块。
 
 ## 翻译与打包边界

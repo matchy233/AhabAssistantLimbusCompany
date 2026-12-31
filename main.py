@@ -35,35 +35,16 @@ if IS_WINDOWS:
             except Exception:
                 pass
 
-# 先配好日志（给 "AALC" logger 挂 handler），再 import 会在 import 期就打日志的 app/config 模块，
-# 否则那些启动日志会丢。
-from app.common.log_dispatcher import attach_ui_logging, translate_logger_message
-from module.logger import log
-from module.logger.my_log import Logger
-
-Logger(translator=translate_logger_message)
-attach_ui_logging()
-
-# 获取管理员权限
 if IS_WINDOWS:
     import pyuac
-
-from app.language_manager import LanguageManager
-from app.my_app import MainWindow
-from module.config import cfg
-
-if IS_WINDOWS and not pyuac.isUserAdmin():
-    try:
-        pyuac.runAsAdmin(False)
-        sys.exit(0)
-    except Exception:
-        sys.exit(1)
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
-QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
-QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings)
+from app.common.log_dispatcher import attach_ui_logging, translate_logger_message
+from module.config import cfg, init_config
+from module.logger import log
+from module.logger.my_log import Logger
 
 
 # 创建一个辅助类用于在主线程处理信号
@@ -100,23 +81,41 @@ def send_args_to_existing_instance(port, args):
 
 
 if __name__ == "__main__":
+    # 先挂文件日志与 UI 日志，确保后续配置升级、备份恢复与空配置提示都能进入两处日志
+    Logger(translator=translate_logger_message)
+    attach_ui_logging()
+
     if _ORIG_SSLKEYLOGFILE is not None:
-        log.warning(f"检测到冲突的环境变量 SSLKEYLOGFILE={_ORIG_SSLKEYLOGFILE}，"
-                     f"已在进程内清除，避免 OpenSSL 崩溃")
+        log.warning(f"检测到冲突的环境变量 SSLKEYLOGFILE={_ORIG_SSLKEYLOGFILE}，已在进程内清除，避免 OpenSSL 崩溃")
+
+    # 检查管理员权限并完成必要的提权；提权前的启动进程不得初始化可写配置
+    if IS_WINDOWS and not pyuac.isUserAdmin():
+        try:
+            pyuac.runAsAdmin(False)
+            sys.exit(0)
+        except Exception:
+            sys.exit(1)
 
     # 定义一个唯一的端口号（建议选择 1024-65535 之间的随机数）
     APP_PORT = 62333
 
-    # 1. 尝试发送参数给已有实例
+    # 1. 尝试发送参数给已有实例；转发进程到此退出，不得初始化可写配置
     if send_args_to_existing_instance(APP_PORT, sys.argv[1:]):
         sys.exit(0)
 
-    # 2. 如果发送失败，说明是第一个实例，开始初始化
+    # 2. 确认为主桌面实例后再初始化可写配置并读取 zoom_scale
+    init_config(writable=True)
     if cfg.zoom_scale != 0:
         os.environ["QT_SCALE_FACTOR"] = str(cfg.zoom_scale / 100)
 
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings)
+
     app = QApplication(sys.argv)
     app.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings)
+
+    from app.language_manager import LanguageManager
+    from app.my_app import MainWindow
 
     lang_manager = LanguageManager()
     lang = lang_manager.init_language()

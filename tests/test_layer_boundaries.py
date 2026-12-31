@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import ast
+import importlib
+import multiprocessing
+import os
+import shutil
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -45,3 +49,30 @@ def test_headless_layers_do_not_import_qt_or_app() -> None:
             all_violations.append(f"{rel}:{lineno}: imports {target}")
 
     assert not all_violations, "Found forbidden Qt/app imports in headless layers:\n" + "\n".join(all_violations)
+
+
+def _import_headless_modules_in(workdir: str) -> dict[str, str]:
+    os.chdir(workdir)
+    failed: dict[str, str] = {}
+    for path in _iter_headless_python_files():
+        parts = path.relative_to(REPO_ROOT).with_suffix("").parts
+        name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+        try:
+            importlib.import_module(name)
+        except Exception as e:
+            failed[name] = repr(e)
+    return failed
+
+
+def test_importing_headless_layers_does_not_load_config(tmp_path: Path) -> None:
+    """import 时加载配置会在当前目录写出 config.yaml 等文件，测试曾因此改写开发者本机的配置。
+
+    配置由应用入口调用 init_config() 加载；模块顶层读取配置会在 import 时抛出 RuntimeError。
+    """
+    shutil.copytree(REPO_ROOT / "assets" / "config", tmp_path / "assets" / "config")
+
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        failed = pool.apply(_import_headless_modules_in, (str(tmp_path),))
+
+    assert failed == {}
+    assert [p.name for p in tmp_path.iterdir()] == ["assets"]
