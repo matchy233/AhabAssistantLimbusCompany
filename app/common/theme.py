@@ -52,6 +52,13 @@ class ThemePalette:
     border: QColor
     border_strong: QColor
     attention: QColor
+    highlight: QColor
+    card_border: QColor
+    starlight_border: QColor
+    starlight_empty: QColor
+    starlight_base: QColor
+    starlight_plus: QColor
+    starlight_plus_plus: QColor
 
 
 def _light_palette() -> ThemePalette:
@@ -70,6 +77,13 @@ def _light_palette() -> ThemePalette:
         border=QColor(0, 0, 0, 46),
         border_strong=QColor("#c0c0c0"),
         attention=QColor("#dc2626"),
+        highlight=QColor("#8a6500"),
+        card_border=QColor(0, 0, 0, 12),
+        starlight_border=QColor(120, 120, 120, 105),
+        starlight_empty=QColor(120, 120, 120, 20),
+        starlight_base=QColor(255, 143, 161, 150),
+        starlight_plus=QColor(224, 76, 76, 175),
+        starlight_plus_plus=QColor(190, 38, 52, 195),
     )
 
 
@@ -89,6 +103,13 @@ def _dark_palette() -> ThemePalette:
         border=QColor(255, 255, 255, 51),
         border_strong=QColor("#545454"),
         attention=QColor("#f87171"),
+        highlight=QColor("#d8a300"),
+        card_border=QColor(0, 0, 0, 48),
+        starlight_border=QColor(120, 120, 120, 105),
+        starlight_empty=QColor(255, 255, 255, 18),
+        starlight_base=QColor(255, 182, 193, 70),
+        starlight_plus=QColor(214, 96, 96, 88),
+        starlight_plus_plus=QColor(170, 32, 44, 130),
     )
 
 
@@ -97,6 +118,12 @@ def theme_palette(is_dark: bool | None = None) -> ThemePalette:
     if is_dark is None:
         is_dark = isDarkTheme()
     return _dark_palette() if is_dark else _light_palette()
+
+
+def attention_markup(text: str) -> str:
+    # 文案和翻译里用 <font color=red> 标出要提醒的字。纯红只点亮红色子像素，ClearType 下比白字糊，
+    # 深色底上对比度也只有 3.5:1，所以显示时换成当前主题的 attention 色
+    return text.replace("color=red", f"color={theme_palette().attention.name()}")
 
 
 # 强调色

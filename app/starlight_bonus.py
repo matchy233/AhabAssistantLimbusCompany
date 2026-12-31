@@ -1,191 +1,101 @@
 import re
 from html import escape
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
-from qfluentwidgets import StyleSheetBase, isDarkTheme, setCustomStyleSheet, setStyleSheet
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout
+from qfluentwidgets import BodyLabel, CaptionLabel, ToolTipFilter, qconfig
 
 from app import mediator
+from app.base_tools import BaseSettingLayout
+from app.common.theme import Radius, Spacing, render_qss, theme_palette
 from app.common.ui_config import (
     STARLIGHT_BONUS_COSTS,
     STARLIGHT_BONUS_TIPS,
     get_starlight_bonus_tips,
-    get_starlight_cost_label_qss,
-    get_starlight_level_button_qss,
-    get_starlight_paint_colors,
-    get_starlight_selector_qss,
-    get_starlight_tooltip_qss,
 )
+from app.widget.continuous_corner import continuous_rounded_rect
 from module.config import cfg
 
+_SEGMENT_QSS = """
+    QPushButton {
+        color: $text_primary;
+        background: transparent;
+        border: none;
+        padding: 0 $spacing_s;
+        font-size: $font_body;
+    }
+"""
 
-class EmptyStyleSheet(StyleSheetBase):
-    """Empty style source used only to register plain Qt widgets for theme updates."""
 
-    def content(self, theme=None) -> str:
-        return ""
-
-
-def _register_custom_style_widget(widget):
-    if widget.property("_starlight_custom_style_registered"):
-        return
-    setStyleSheet(widget, EmptyStyleSheet())
-    widget.setProperty("_starlight_custom_style_registered", True)
+def _blend(top: QColor, bottom: QColor, percent: int) -> QColor:
+    channels = zip(top.getRgb(), bottom.getRgb())
+    return QColor(*(round((a * percent + b * (100 - percent)) / 100) for a, b in channels))
 
 
 def _format_starlight_tip(title: str, tip_text: str) -> str:
-    tip_text = "\n".join(tip_text.splitlines()[1:])
-    escaped_parts = []
-    last_end = 0
-    for match in re.finditer(r"\\yellow\{([^{}]*)\}", tip_text):
-        escaped_parts.append(escape(tip_text[last_end : match.start()]))
-        highlighted = escape(match.group(1))
-        escaped_parts.append(f'<span style="color:#d8a300;font-weight:700;">{highlighted}</span>')
-        last_end = match.end()
-    escaped_parts.append(escape(tip_text[last_end:]))
-    html = "".join(escaped_parts)
-    html = html.replace("\n", "<br>")
-    return (
-        '<div style="white-space:nowrap; font-size:12px; line-height:1.45;">'
-        f'<b>{escape(title)}</b><br>{html}'
-        "</div>"
-    )
+    highlight = theme_palette().highlight.name()
+    body = escape("\n".join(tip_text.splitlines()[1:]))
+    body = re.sub(r"\\yellow\{([^{}]*)\}", rf'<b style="color:{highlight}">\1</b>', body)
+    return f"<b>{escape(title)}</b><br>" + body.replace("\n", "<br>")
 
 
-class StarlightToolTipPopup(QFrame):
-    def __init__(self):
-        super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
-        self.setObjectName("starlightToolTipPopup")
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-
-        self.content_label = QLabel(self)
-        self.content_label.setObjectName("starlightToolTipText")
-        self.content_label.setTextFormat(Qt.TextFormat.RichText)
-        self.content_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-
-        self.content_layout = QVBoxLayout(self)
-        self.content_layout.setContentsMargins(7, 5, 7, 5)
-        self.content_layout.setSpacing(0)
-        self.content_layout.addWidget(self.content_label)
-
-    def show_text(self, pos: QPoint, text: str):
-        self.content_label.setText(text)
-        self._apply_theme_style()
-        self.content_label.adjustSize()
-        self.content_layout.activate()
-        self.adjustSize()
-        self.move(self.__fit_to_screen(pos))
-        self.show()
-
-    def __fit_to_screen(self, pos: QPoint) -> QPoint:
-        screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
-        if screen is None:
-            return pos
-
-        rect = screen.availableGeometry()
-        min_x = rect.left() + 4
-        min_y = rect.top() + 4
-        max_x = max(min_x, rect.right() - self.width() - 4)
-        max_y = max(min_y, rect.bottom() - self.height() - 4)
-        x = min(max(pos.x(), min_x), max_x)
-        y = min(max(pos.y(), min_y), max_y)
-        return QPoint(x, y)
-
-    def _apply_theme_style(self):
-        _register_custom_style_widget(self)
-        light_qss, dark_qss = get_starlight_tooltip_qss()
-        setCustomStyleSheet(self, light_qss, dark_qss)
-
-
-_starlight_tooltip_popup = None
-
-
-def _get_starlight_tooltip_popup() -> StarlightToolTipPopup:
-    global _starlight_tooltip_popup
-    if _starlight_tooltip_popup is None:
-        _starlight_tooltip_popup = StarlightToolTipPopup()
-    return _starlight_tooltip_popup
-
-
-class DelayedRichToolTipFilter(QObject):
-    def __init__(self, text, parent=None):
-        super().__init__(parent)
-        self.text = text
-        self.widget = None
-        self.global_pos = None
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(1000)
-        self.timer.timeout.connect(self.__show_tooltip)
-
-    def set_text(self, text):
-        self.text = text
+class StarlightToolTipFilter(ToolTipFilter):
+    """点击会收起提示；鼠标还停在按钮上时重新计时，再显示一次"""
 
     def eventFilter(self, obj, event):
-        event_type = event.type()
-        if event_type in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
-            self.__restart_timer(obj)
-        elif event_type in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
-            self.global_pos = QCursor.pos()
-            if self.widget is obj and not self.timer.isActive() and not _get_starlight_tooltip_popup().isVisible():
-                self.timer.start()
-        elif event_type == QEvent.Type.MouseButtonRelease:
-            if obj.rect().contains(obj.mapFromGlobal(QCursor.pos())):
-                self.__restart_timer(obj)
-        elif event_type in (
-            QEvent.Type.Leave,
-            QEvent.Type.HoverLeave,
-            QEvent.Type.MouseButtonPress,
-            QEvent.Type.Hide,
-        ):
-            self.timer.stop()
-            _get_starlight_tooltip_popup().hide()
+        if event.type() == QEvent.Type.MouseButtonRelease and obj.underMouse():
+            super().eventFilter(obj, QEvent(QEvent.Type.Enter))
         return super().eventFilter(obj, event)
-
-    def __restart_timer(self, obj):
-        _get_starlight_tooltip_popup().hide()
-        self.widget = obj
-        self.global_pos = QCursor.pos()
-        self.timer.stop()
-        self.timer.start()
-
-    def __show_tooltip(self):
-        if self.widget is None:
-            return
-        cursor_pos = QCursor.pos()
-        if not self.widget.rect().contains(self.widget.mapFromGlobal(cursor_pos)):
-            return
-        pos = (self.global_pos or cursor_pos) + QPoint(12, 18)
-        text = self.text() if callable(self.text) else self.text
-        _get_starlight_tooltip_popup().show_text(pos, text)
 
 
 class StarlightNameButton(QPushButton):
-    def __init__(self, text: str, cost: int, parent=None):
-        super().__init__(text, parent)
-        self.cost_label = QLabel(self)
-        self.cost_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-        self.cost_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._apply_theme_style()
-        self.set_cost(cost)
+    def __init__(self, name: str, cost: int, parent=None):
+        super().__init__(parent)
+        self.name_label = BodyLabel(name, self)
+        self.name_label.setWordWrap(True)
+        self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cost_label = CaptionLabel(str(cost), self)
+        self._highest_cost = cost * 3
+        for label in (self.name_label, self.cost_label):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAccessibleName(name)
 
-    def _apply_theme_style(self):
-        _register_custom_style_widget(self.cost_label)
-        light_qss, dark_qss = get_starlight_cost_label_qss()
-        setCustomStyleSheet(self.cost_label, light_qss, dark_qss)
+        self.name_layout = QHBoxLayout(self)
+        self.name_layout.setContentsMargins(Spacing.S, Spacing.XS, Spacing.S, Spacing.XS)
+        self.name_layout.setSpacing(Spacing.XS)
+        self.name_layout.addWidget(self.name_label, 1)
+        self.name_layout.addWidget(self.cost_label, 0, Qt.AlignmentFlag.AlignTop)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.__place_cost_label()
+    # 高度固定按两行名称算，不随宽度和语言变化；否则布局会按标签实际折成的行数压缩按钮
+    def hasHeightForWidth(self) -> bool:
+        return False
+
+    # 名称只在空格处折成最多两行；数字按最高等级留位置，点击升级时宽度不变
+    def sizeHint(self) -> QSize:
+        self.name_label.ensurePolished()
+        self.cost_label.ensurePolished()
+        metrics = self.name_label.fontMetrics()
+        name = self.name_label.text()
+        words = name.split(" ") if self.name_label.wordWrap() else [name]
+        name_width = min(
+            max(metrics.horizontalAdvance(" ".join(words[:i])), metrics.horizontalAdvance(" ".join(words[i:])))
+            for i in range(1, len(words) + 1)
+        )
+        cost_width = self.cost_label.fontMetrics().horizontalAdvance(str(self._highest_cost))
+        margins = self.name_layout.contentsMargins()
+        return QSize(
+            name_width + self.name_layout.spacing() + cost_width + margins.left() + margins.right(),
+            2 * metrics.height() + margins.top() + margins.bottom(),
+        )
+
+    def set_name(self, name: str):
+        self.name_label.setText(name)
+        self.setAccessibleName(name)
+        self.updateGeometry()
 
     def set_cost(self, cost: int):
         self.cost_label.setText(str(cost))
-        self.__place_cost_label()
-
-    def __place_cost_label(self):
-        width = max(28, self.cost_label.fontMetrics().horizontalAdvance(self.cost_label.text()) + 6)
-        self.cost_label.setGeometry(max(0, self.width() - width - 4), 2, width, 14)
 
 
 class StarlightLevelSelector(QFrame):
@@ -226,102 +136,57 @@ class StarlightLevelSelector(QFrame):
         self.default_button.clicked.connect(lambda _checked=False: self.__on_segment_clicked(0))
         self.level_one_button.clicked.connect(lambda _checked=False: self.__on_segment_clicked(1))
         self.level_two_button.clicked.connect(lambda _checked=False: self.__on_segment_clicked(2))
-        self._apply_theme_style()
-        if 1 <= self.starlight_index <= len(STARLIGHT_BONUS_TIPS):
-            self.__refresh_tooltips(label_text)
+        self.__apply_theme()
+        qconfig.themeChanged.connect(self.__apply_theme)
 
     def __create_button(self, text: str, segment: str) -> QPushButton:
         if segment == "left":
             button = StarlightNameButton(text, self.base_cost, self)
         else:
             button = QPushButton(text, self)
-        button.setFlat(True)
-        button.setMinimumWidth(0)
-        button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         button.setCheckable(True)
-        button.setMouseTracking(True)
-        button.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setProperty("segment", segment)
+        button.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        button.installEventFilter(StarlightToolTipFilter(button, showDelay=500))
         return button
 
-    def _apply_theme_style(self):
-        light_style, dark_style = get_starlight_level_button_qss()
-        for button in (self.default_button, self.level_one_button, self.level_two_button):
-            _register_custom_style_widget(button)
-            setCustomStyleSheet(button, light_style, dark_style)
+    def __apply_theme(self):
+        self.setStyleSheet(render_qss(_SEGMENT_QSS))
+        self.__refresh_tooltips()
 
-        _register_custom_style_widget(self)
-        light_style, dark_style = get_starlight_selector_qss()
-        setCustomStyleSheet(self, light_style, dark_style)
-        self.update()
-
+    # 外框由这里画成一条完整的轮廓：三段各用 QSS 画半透明边线时，圆角接头处会重叠出深点
     def paintEvent(self, event):
         super().paintEvent(event)
+        palette = theme_palette()
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        colors = self.__theme_colors()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        outline = continuous_rounded_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius.CONTROL)
+        painter.setClipPath(outline)
+        for button, checked_fill in (
+            (self.default_button, palette.starlight_base),
+            (self.level_one_button, palette.starlight_plus),
+            (self.level_two_button, palette.starlight_plus_plus),
+        ):
+            fill = checked_fill if button.isChecked() else palette.starlight_empty
+            if button.isDown():
+                fill = _blend(palette.text_primary, fill, 12)
+            elif button.underMouse():
+                fill = _blend(palette.text_primary, fill, 6)
+            painter.fillRect(button.geometry(), fill)
+        painter.setClipping(False)
+        for button in (self.level_one_button, self.level_two_button):
+            painter.fillRect(QRect(button.x(), 1, 1, self.height() - 2), palette.starlight_border)
+        painter.setPen(palette.starlight_border)
+        painter.drawPath(outline)
 
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = 5
-        path = QPainterPath()
-        path.addRoundedRect(rect, radius, radius)
-
-        painter.save()
-        painter.setClipPath(path)
-        self.__fill_segment(painter, 0, self.default_button.geometry().right() + 1, self.__segment_color(0, colors))
-        self.__fill_segment(
-            painter,
-            self.level_one_button.geometry().x(),
-            self.level_one_button.geometry().right() + 1,
-            self.__segment_color(1, colors),
-        )
-        self.__fill_segment(
-            painter,
-            self.level_two_button.geometry().x(),
-            self.width(),
-            self.__segment_color(2, colors),
-        )
-        painter.restore()
-
-        painter.setPen(QPen(colors["border"], 1))
-        painter.drawPath(path)
-        for x in (self.level_one_button.geometry().x(), self.level_two_button.geometry().x()):
-            painter.fillRect(QRectF(x, 1, 1, self.height() - 2), colors["divider"])
-
-    def __fill_segment(self, painter: QPainter, left: int, right: int, color: QColor):
-        if right <= left:
+    def __refresh_tooltips(self):
+        if not 1 <= self.starlight_index <= len(STARLIGHT_BONUS_TIPS):
             return
-        painter.fillRect(QRectF(left, 0, right - left, self.height()), color)
-
-    def __segment_color(self, segment_level: int, colors: dict[str, QColor]) -> QColor:
-        if self.bonus_value <= segment_level:
-            return colors["empty"]
-        return (colors["left"], colors["middle"], colors["right"])[segment_level]
-
-    def __theme_colors(self) -> dict[str, QColor]:
-        return get_starlight_paint_colors(isDarkTheme())
-
-    def __refresh_tooltips(self, title: str):
         tips = get_starlight_bonus_tips(self.starlight_index - 1)
-        self.__set_button_tooltip(self.default_button, lambda title=title: _format_starlight_tip(title, tips["buff"]))
-        self.__set_button_tooltip(
-            self.level_one_button,
-            lambda title=title: _format_starlight_tip(f"{title}+", tips["buff+"]),
-        )
-        self.__set_button_tooltip(
-            self.level_two_button,
-            lambda title=title: _format_starlight_tip(f"{title}++", tips["buff++"]),
-        )
-
-    def __set_button_tooltip(self, button: QPushButton, text):
-        tooltip_filter = getattr(button, "_starlight_tooltip_filter", None)
-        if tooltip_filter is None:
-            tooltip_filter = DelayedRichToolTipFilter(text, button)
-            button._starlight_tooltip_filter = tooltip_filter
-            button.installEventFilter(tooltip_filter)
-        else:
-            tooltip_filter.set_text(text)
+        title = self.default_button.name_label.text()
+        self.default_button.setToolTip(_format_starlight_tip(title, tips["buff"]))
+        self.level_one_button.setToolTip(_format_starlight_tip(f"{title}+", tips["buff+"]))
+        self.level_two_button.setToolTip(_format_starlight_tip(f"{title}++", tips["buff++"]))
 
     def __on_segment_clicked(self, target_level: int):
         target_value = target_level + 1
@@ -341,12 +206,25 @@ class StarlightLevelSelector(QFrame):
         self.level_one_button.setChecked(self.bonus_value >= 2)
         self.level_two_button.setChecked(self.bonus_value >= 3)
         self.default_button.set_cost(self.base_cost * max(1, self.bonus_value))
-        self.update()
 
     def set_label_text(self, text: str):
-        self.default_button.setText(text)
-        if 1 <= self.starlight_index <= len(STARLIGHT_BONUS_TIPS):
-            self.__refresh_tooltips(text)
+        self.default_button.set_name(text)
+        self.__refresh_tooltips()
+
+
+class StarlightPanel(BaseSettingLayout):
+    def __init__(self, parent=None):
+        super().__init__(box_type=2, parent=parent)
+        self.BoxLayout.setSpacing(Spacing.S)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(theme_palette().card_border)
+        painter.setBrush(self.backgroundColor)
+        # 和里面的按钮共用圆心：外圆角 = 内圆角 + 间距
+        radius = Radius.CONTROL + self.contentsMargins().left()
+        painter.drawPath(continuous_rounded_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius))
 
 
 class StarlightCard(QFrame):
@@ -359,8 +237,7 @@ class StarlightCard(QFrame):
 
         self.label_text = label_text
         self.main_layout = QVBoxLayout(self)
-        self.main_layout.setContentsMargins(10, 0, 0, 0)
-        self.main_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.starlight_checkbox = StarlightLevelSelector(class_name, label_text, self)
         self.starlight_checkbox.set_state(self.bonus_value)
         self.main_layout.addWidget(self.starlight_checkbox)
