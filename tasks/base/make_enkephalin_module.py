@@ -32,7 +32,7 @@ def get_the_timing(return_time=False):
                     if minute >= 5 and seconds >= 20:
                         log.debug(f"生成下一点体力的时间为{minute}分{seconds}秒，符合葛朗台模式操作")
                         return True
-            except:
+            except Exception:
                 return False
         return False
 
@@ -60,7 +60,7 @@ def get_current_enkephalin():
                 ocr_result_int = "".join(char for char in ocr_result[0] if char.isdigit())
                 current_enkephalin = int(ocr_result_int)
                 return current_enkephalin
-        except:
+        except Exception:
             continue
     try:
         sc = ImageUtils.crop(np.array(auto.screenshot), enkephalin_bbox)
@@ -70,7 +70,7 @@ def get_current_enkephalin():
         ocr_result = "".join(ocr_result)
         current_enkephalin = int(ocr_result[0])
         return current_enkephalin
-    except:
+    except Exception:
         pass
     return None
 

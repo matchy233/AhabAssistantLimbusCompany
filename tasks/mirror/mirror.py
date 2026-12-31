@@ -664,7 +664,7 @@ class Mirror:
                                 ocr_result = ocr_result.split("x")
                                 self.pass_coins = int(ocr_result[-1])
                                 break
-                        except:
+                        except Exception:
                             continue
                     if self.pass_coins is None:
                         for _ in range(5):
@@ -686,7 +686,7 @@ class Mirror:
                                         ocr_result = ocr_result.split("x")
                                         self.pass_coins = int(ocr_result[-1])
                                         break
-                            except:
+                            except Exception:
                                 continue
                     if self.pass_coins:
                         msg = f"本次镜牢领取{self.pass_coins}个通行证经验"
