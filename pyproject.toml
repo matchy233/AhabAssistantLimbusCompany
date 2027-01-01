@@ -78,6 +78,10 @@ files = [
     "app/workers/script_task.py",
     "app/tools/infinite_battle.py",
     "app/tools/enkephalin_assembly.py",
+    "app/tools/angela/genui_widgets.py",
+    "app/tools/angela/chat_timeline.py",
+    "app/tools/angela/settings_dialog.py",
+    "app/tools/angela/window.py",
     "app/theme_pack_setting_interface.py",
     "i18n/myapp_en.ts",
 ]

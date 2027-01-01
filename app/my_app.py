@@ -50,6 +50,7 @@ from app.page_card import MarkdownViewer
 from app.resource_sync_coordinator import ResourceSyncCoordinator
 from app.setting_interface import SettingInterface
 from app.team_setting_card import TeamSettingCard
+from app.tools.angela.coordinator import TaskCoordinator
 from app.tools_interface import ToolsInterface
 from app.widget.dev_watermark import DevWatermark
 from module.after_completion_types import (
@@ -139,6 +140,9 @@ class MainWindow(FramelessWindow):
         self.farming_interface = FarmingInterface(self)
         self.tools_interface = ToolsInterface(self)
         self.setting_interface = SettingInterface(self)
+        # 随主窗口启动即初始化任务协调器，确保首次打开安吉拉前已运行的任务也被纳入统一追踪。
+        self.task_coordinator = TaskCoordinator(main_window=self, parent=self)
+        self._angela_service = None
         # 由独立协调类统一接管资源同步编排，主窗口只保留界面接缝。
         self.resource_sync_coordinator = ResourceSyncCoordinator(
             window=self,
@@ -283,7 +287,10 @@ class MainWindow(FramelessWindow):
         """
         # 直接查询左侧主脚本线程状态，用于阻止运行中插入资源替换。
         script = self.farming_interface.interface_left.my_script
-        return script is not None and script.isRunning()
+        if script is not None and script.isRunning():
+            return True
+        coordinator = getattr(self, "task_coordinator", None)
+        return coordinator is not None and coordinator.is_busy()
 
     def restore_window(self):
         """Restore window from minimized/hidden state and reset title bar button states"""
@@ -493,10 +500,12 @@ class MainWindow(FramelessWindow):
         cfg.set_value("window_position_x", self.x())
         cfg.set_value("window_position_y", self.y())
 
-        if (
+        main_running = (
             self.farming_interface.interface_left.my_script is not None
             and self.farming_interface.interface_left.my_script.isRunning()
-        ):
+        )
+        angela_running = hasattr(self, "task_coordinator") and self.task_coordinator.has_managed_running_task()
+        if main_running or angela_running:
             # 确保窗口可见，以便正确显示确认对话框
             if not self.isVisible():
                 self.showNormal()
@@ -509,7 +518,8 @@ class MainWindow(FramelessWindow):
                 self.window(),
             )
             if message_box.exec():
-                self.farming_interface.interface_left.my_script.terminate()
+                if main_running:
+                    self.farming_interface.interface_left.my_script.terminate()
             else:
                 e.ignore()
                 return
@@ -529,7 +539,20 @@ class MainWindow(FramelessWindow):
             else:
                 e.ignore()
                 return
+        if self._angela_service is not None:
+            self._angela_service.shutdown(timeout=5.0)
+            self._angela_service = None
+        if hasattr(self, "task_coordinator"):
+            self.task_coordinator.shutdown(timeout_ms=3000, force_terminate=True)
         return super().closeEvent(e)
+
+    def open_angela(self):
+        """惰性创建常驻 AngelaService 并打开或唤起安吉拉工作台窗口。"""
+        if self._angela_service is None:
+            from app.tools.angela.service import AngelaService
+
+            self._angela_service = AngelaService(coordinator=self.task_coordinator, parent=self)
+        return self._angela_service.open_window()
 
     def changeEvent(self, event):
         if event.type() == QEvent.WindowStateChange and self.isMinimized() and cfg.get_value("minimize_to_tray", False):

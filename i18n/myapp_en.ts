@@ -1134,6 +1134,22 @@ Right-click to save this setting as the default.</translation>
         <source>运行中</source>
         <translation>Running</translation>
     </message>
+    <message>
+        <source>打开</source>
+        <translation>Open</translation>
+    </message>
+    <message>
+        <source>安吉拉 (AI Agent)</source>
+        <translation>Angela (AI Agent)</translation>
+    </message>
+    <message>
+        <source>接入 ACP / BYOK 与 MCP，用自然语言值守镜牢、图式构筑、排查报错与一键报 bug</source>
+        <translation>Connect via ACP / BYOK and MCP to watch Mirror Dungeon and Schemacraft, diagnose issues, and file bug reports.</translation>
+    </message>
+    <message>
+        <source>已打开</source>
+        <translation>Open</translation>
+    </message>
 </context>
 <context>
     <name>BaseSettingCardGroup</name>
@@ -3855,6 +3871,366 @@ Release notes:</translation>
         <location filename="../tasks/base/script_task_scheme.py" line="410"/>
         <source>所有任务已完成</source>
         <translation>All tasks are complete.</translation>
+    </message>
+</context>
+<context>
+    <name>AngelaGenUI</name>
+    <message>
+        <source>查看大图</source>
+        <translation>View Full Image</translation>
+    </message>
+    <message>
+        <source>OCR 识别摘录</source>
+        <translation>OCR Excerpt</translation>
+    </message>
+    <message>
+        <source>展开日志摘录</source>
+        <translation>Show Log Excerpt</translation>
+    </message>
+    <message>
+        <source>收起日志摘录</source>
+        <translation>Hide Log Excerpt</translation>
+    </message>
+    <message>
+        <source>画面预览（UID 已遮挡）</source>
+        <translation>Frame Preview (UID Masked)</translation>
+    </message>
+    <message>
+        <source>配置项</source>
+        <translation>Field</translation>
+    </message>
+    <message>
+        <source>原值</source>
+        <translation>Current Value</translation>
+    </message>
+    <message>
+        <source>新值</source>
+        <translation>New Value</translation>
+    </message>
+    <message>
+        <source>允许一次</source>
+        <translation>Allow Once</translation>
+    </message>
+    <message>
+        <source>拒绝</source>
+        <translation>Deny</translation>
+    </message>
+    <message>
+        <source>等待确认</source>
+        <translation>Pending Confirmation</translation>
+    </message>
+    <message>
+        <source>已允许</source>
+        <translation>Approved</translation>
+    </message>
+    <message>
+        <source>已拒绝</source>
+        <translation>Denied</translation>
+    </message>
+    <message>
+        <source>已过期</source>
+        <translation>Expired</translation>
+    </message>
+    <message>
+        <source>一键报 Bug 草稿</source>
+        <translation>One-Click Bug Report Draft</translation>
+    </message>
+    <message>
+        <source>一键 PR 草稿</source>
+        <translation>One-Click PR Draft</translation>
+    </message>
+</context>
+<context>
+    <name>AngelaSettingsDialog</name>
+    <message>
+        <source>开</source>
+        <translation>On</translation>
+    </message>
+    <message>
+        <source>关</source>
+        <translation>Off</translation>
+    </message>
+    <message>
+        <source>本地 ACP 代理 (agy / Claude / Codex)</source>
+        <translation>Local ACP Agent (agy / Claude / Codex)</translation>
+    </message>
+    <message>
+        <source>BYOK：OpenAI 兼容 API</source>
+        <translation>BYOK: OpenAI-Compatible API</translation>
+    </message>
+    <message>
+        <source>BYOK：Google Gemini API</source>
+        <translation>BYOK: Google Gemini API</translation>
+    </message>
+    <message>
+        <source>接入方式</source>
+        <translation>Backend Mode</translation>
+    </message>
+    <message>
+        <source>ACP 预设</source>
+        <translation>ACP Preset</translation>
+    </message>
+    <message>
+        <source>仅 Custom ACP 时填写绝对路径</source>
+        <translation>Absolute executable path (Custom ACP only)</translation>
+    </message>
+    <message>
+        <source>自定义 ACP 路径</source>
+        <translation>Custom ACP Path</translation>
+    </message>
+    <message>
+        <source>自定义参数</source>
+        <translation>Custom Arguments</translation>
+    </message>
+    <message>
+        <source>OpenAI Base URL</source>
+        <translation>OpenAI Base URL</translation>
+    </message>
+    <message>
+        <source>OpenAI 模型名</source>
+        <translation>OpenAI Model</translation>
+    </message>
+    <message>
+        <source>已保存到系统凭据库（留空保持不变）</source>
+        <translation>Saved in OS credential vault (leave blank to keep)</translation>
+    </message>
+    <message>
+        <source>OpenAI API Key</source>
+        <translation>OpenAI API Key</translation>
+    </message>
+    <message>
+        <source>Gemini 模型名</source>
+        <translation>Gemini Model</translation>
+    </message>
+    <message>
+        <source>Gemini API Key</source>
+        <translation>Gemini API Key</translation>
+    </message>
+    <message>
+        <source>逐次确认 (ask)</source>
+        <translation>Ask Every Time (ask)</translation>
+    </message>
+    <message>
+        <source>值守自动启停 (watchdog_auto)</source>
+        <translation>Watchdog Auto Start/Stop (watchdog_auto)</translation>
+    </message>
+    <message>
+        <source>权限模式</source>
+        <translation>Permission Mode</translation>
+    </message>
+    <message>
+        <source>允许向 AI 发送打码截图</source>
+        <translation>Allow Sending Masked Screenshots to AI</translation>
+    </message>
+    <message>
+        <source>允许帧绑定恢复点击</source>
+        <translation>Allow Frame-Bound Recovery Clicks</translation>
+    </message>
+    <message>
+        <source>允许外部本机 Agent 接入 MCP</source>
+        <translation>Allow External Local Agent MCP Access</translation>
+    </message>
+    <message>
+        <source>启用「一键报 bug」</source>
+        <translation>Enable One-Click Bug Report</translation>
+    </message>
+    <message>
+        <source>启用源码态隔离自动修复</source>
+        <translation>Enable Isolated Auto-Fix (Source Mode)</translation>
+    </message>
+    <message>
+        <source>允许隔离副本运行检查与测试</source>
+        <translation>Allow Checks and Tests in Isolated Clone</translation>
+    </message>
+    <message>
+        <source>启用「一键 PR」（仅源码态）</source>
+        <translation>Enable One-Click PR (Source Mode Only)</translation>
+    </message>
+    <message>
+        <source>可选：打包版指向本地 AALC 源码仓库目录</source>
+        <translation>Optional: local AALC source repo path for packaged builds</translation>
+    </message>
+    <message>
+        <source>本地源码路径</source>
+        <translation>Local Source Repo Path</translation>
+    </message>
+    <message>
+        <source>PR 推送远端 (fork)</source>
+        <translation>PR Target Remote (Fork)</translation>
+    </message>
+    <message>
+        <source>值守停滞余量（秒）</source>
+        <translation>Watchdog Stall Margin (s)</translation>
+    </message>
+    <message>
+        <source>单次值守最大恢复次数</source>
+        <translation>Max Watchdog Recoveries</translation>
+    </message>
+    <message>
+        <source>安吉拉设置</source>
+        <translation>Angela Settings</translation>
+    </message>
+    <message>
+        <source>模型与 ACP 代理接入</source>
+        <translation>Model and ACP Agent Connection</translation>
+    </message>
+    <message>
+        <source>权限边界、值守预算与一键上报开关</source>
+        <translation>Permissions, Watchdog Budget, and Reporting Toggles</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>保存</source>
+        <translation>Save</translation>
+    </message>
+</context>
+<context>
+    <name>AngelaTimeline</name>
+    <message>
+        <source>你</source>
+        <translation>You</translation>
+    </message>
+    <message>
+        <source>安吉拉</source>
+        <translation>Angela</translation>
+    </message>
+    <message>
+        <source>系统</source>
+        <translation>System</translation>
+    </message>
+</context>
+<context>
+    <name>AngelaWindow</name>
+    <message>
+        <source>欢迎使用安吉拉 AI 助手</source>
+        <translation>Welcome to Angela AI Assistant</translation>
+    </message>
+    <message>
+        <source>可直接用自然语言控制 AALC、开启镜牢或图式构筑值守，或在异常时导出脱敏诊断并一键报 bug。</source>
+        <translation>Control AALC with natural language, run Mirror Dungeon or Schemacraft watchdogs, or export redacted diagnostics for one-click bug reports.</translation>
+    </message>
+    <message>
+        <source>运行模式</source>
+        <translation>Environment Mode</translation>
+    </message>
+    <message>
+        <source>源码态</source>
+        <translation>Source Repo</translation>
+    </message>
+    <message>
+        <source>打包态</source>
+        <translation>Packaged Build</translation>
+    </message>
+    <message>
+        <source>当前状态</source>
+        <translation>Current State</translation>
+    </message>
+    <message>
+        <source>值守镜牢</source>
+        <translation>Watch Mirror Dungeon</translation>
+    </message>
+    <message>
+        <source>值守图式构筑</source>
+        <translation>Watch Schemacraft</translation>
+    </message>
+    <message>
+        <source>读取当前画面</source>
+        <translation>Read Latest Frame</translation>
+    </message>
+    <message>
+        <source>值守中: {target}</source>
+        <translation>Watching: {target}</translation>
+    </message>
+    <message>
+        <source>值守空闲</source>
+        <translation>Watchdog Idle</translation>
+    </message>
+    <message>
+        <source>外部 Agent 接入默认关闭，请先在设置中开启「允许外部本机 Agent 接入 MCP」。</source>
+        <translation>External agent access is off by default. Enable Allow External Local Agent MCP Access in Settings first.</translation>
+    </message>
+    <message>
+        <source>外部 Agent 接入（MCP 与 Skill）</source>
+        <translation>External Agent Access (MCP and Skill)</translation>
+    </message>
+    <message>
+        <source>MCP JSON 配置（本机 127.0.0.1）：</source>
+        <translation>MCP JSON Config (Local 127.0.0.1):</translation>
+    </message>
+    <message>
+        <source>Skill 提示词（可粘贴给外部 Claude Code / Codex / agy）：</source>
+        <translation>Skill Prompt (for external Claude Code / Codex / agy):</translation>
+    </message>
+    <message>
+        <source>复制 MCP 配置</source>
+        <translation>Copy MCP Config</translation>
+    </message>
+    <message>
+        <source>复制 Skill 提示词</source>
+        <translation>Copy Skill Prompt</translation>
+    </message>
+    <message>
+        <source>安吉拉 AI 助手</source>
+        <translation>Angela AI Assistant</translation>
+    </message>
+    <message>
+        <source>安吉拉 (Angela)</source>
+        <translation>Angela</translation>
+    </message>
+    <message>
+        <source>停止值守</source>
+        <translation>Stop Watchdog</translation>
+    </message>
+    <message>
+        <source>一键报 bug</source>
+        <translation>One-Click Bug Report</translation>
+    </message>
+    <message>
+        <source>发送</source>
+        <translation>Send</translation>
+    </message>
+    <message>
+        <source>中止</source>
+        <translation>Stop</translation>
+    </message>
+    <message>
+        <source>用自然语言指挥安吉拉，例如「帮我值守 3 局镜牢」或「排查刚才的报错」（Enter 发送，Shift+Enter 换行）</source>
+        <translation>Tell Angela what to do, e.g. watch 3 Mirror Dungeon runs or diagnose recent errors (Enter to send, Shift+Enter for newline).</translation>
+    </message>
+    <message>
+        <source>导出外部 Agent 接入配置与 Skill</source>
+        <translation>Export External Agent MCP Config and Skill</translation>
+    </message>
+    <message>
+        <source>清空对话</source>
+        <translation>Clear Conversation</translation>
+    </message>
+    <message>
+        <source>安吉拉设置</source>
+        <translation>Angela Settings</translation>
+    </message>
+    <message>
+        <source>快捷指令模板...</source>
+        <translation>Quick Prompt Presets...</translation>
+    </message>
+    <message>
+        <source>检查状态并值守镜牢</source>
+        <translation>Check Status and Watch Mirror Dungeon</translation>
+    </message>
+    <message>
+        <source>检查状态并值守图式构筑</source>
+        <translation>Check Status and Watch Schemacraft</translation>
+    </message>
+    <message>
+        <source>排查近期报错与停滞画面</source>
+        <translation>Diagnose Recent Errors and Stalled Frame</translation>
+    </message>
+    <message>
+        <source>生成脱敏 Bug 报告草稿</source>
+        <translation>Generate Redacted Bug Report Draft</translation>
     </message>
 </context>
 </TS>
