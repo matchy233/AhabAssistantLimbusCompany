@@ -50,6 +50,8 @@ class Automation(metaclass=SingletonMeta):
         self._input_lock = threading.RLock()
         self._interaction_gate = threading.Event()
         self._interaction_gate.set()
+        self._interaction_suspend_lock = threading.Lock()
+        self._interaction_suspend_depth = 0
 
         self.init_input()
 
@@ -119,12 +121,18 @@ class Automation(metaclass=SingletonMeta):
         self.memory_protection = cfg.memory_protection
 
     def suspend_interactions(self) -> None:
-        """暂时阻止业务线程继续点击。"""
-        self._interaction_gate.clear()
+        """以引用计数方式暂时阻止业务线程继续点击，支持监控线程与安吉拉嵌套持有。"""
+        with self._interaction_suspend_lock:
+            self._interaction_suspend_depth += 1
+            self._interaction_gate.clear()
 
     def resume_interactions(self) -> None:
-        """恢复业务线程点击。"""
-        self._interaction_gate.set()
+        """递减引用计数，仅在所有持有者均释放后才恢复业务线程点击。"""
+        with self._interaction_suspend_lock:
+            if self._interaction_suspend_depth > 0:
+                self._interaction_suspend_depth -= 1
+            if self._interaction_suspend_depth == 0:
+                self._interaction_gate.set()
 
     def reset_safety_locks(self) -> None:
         """线程被强制终止后换新锁,清除可能残留的持有状态。
@@ -134,6 +142,9 @@ class Automation(metaclass=SingletonMeta):
         """
         self._input_lock = threading.RLock()
         self._screenshot_lock = threading.RLock()
+        with self._interaction_suspend_lock:
+            self._interaction_suspend_depth = 0
+            self._interaction_gate.set()
 
     def _run_business_interaction(self, method_name: str):
         """在交互门放行且取得输入锁后执行一次业务输入。
@@ -172,6 +183,13 @@ class Automation(metaclass=SingletonMeta):
         """让监控线程在下一轮检查时获取新截图。"""
         with self._screenshot_lock:
             self._latest_screenshot_monotonic = 0.0
+
+    def get_cached_screenshot(self) -> tuple[Image | None, float]:
+        """只读返回内存缓存的最近一帧副本及其时间戳，不触发截图、窗口移动或初始化。"""
+        with self._screenshot_lock:
+            if self._latest_screenshot is None:
+                return None, 0.0
+            return self._latest_screenshot.copy(), self._latest_screenshot_monotonic
 
     def take_monitor_screenshot(self, gray: bool = True, max_age: float = 0.0) -> Image | None:
         """获取监控截图，优先复用业务线程的最近帧且不覆盖业务截图。"""
@@ -484,7 +502,9 @@ class Automation(metaclass=SingletonMeta):
             # 主题未知时先通过单目标匹配识别主题，避免加载错误模板
             if path_manager.current_theme is None:
                 self.find_element(
-                    target, threshold=threshold, my_crop=my_crop,
+                    target,
+                    threshold=threshold,
+                    my_crop=my_crop,
                     additional_stack=additional_stack + 1,
                 )
             template = ImageUtils.load_image(target)
@@ -533,9 +553,7 @@ class Automation(metaclass=SingletonMeta):
         color_image = np.array(self.screenshot)
         if self.screenshot.mode != "L":
             self.screenshot = self.screenshot.convert("L")
-        regions = ImageUtils.match_color_regions(
-            color_image, mask_fn, roi=roi, min_area=min_area, min_dist=min_dist
-        )
+        regions = ImageUtils.match_color_regions(color_image, mask_fn, roi=roi, min_area=min_area, min_dist=min_dist)
         if regions is not None:
             log.debug(f"颜色匹配到{len(regions)}个区域：{regions}", stacklevel=3)
         return regions

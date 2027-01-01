@@ -347,6 +347,100 @@ def Mirror_task(hooks: TaskHooks | None = None):
         to_get_reward()
 
 
+def _has_eligible_mirror_team() -> bool:
+    hard = bool(cfg.hard_mirror)
+    teams_be_select = cfg.get_value("teams_be_select")
+    for index in (i for i, selected in enumerate(teams_be_select) if selected is True):
+        team_setting = cfg.config.teams.get(f"{index + 1}")
+        if team_setting is None:
+            continue
+        if team_setting.fixed_team_use is False:
+            return True
+        if team_setting.fixed_team_use_select == 1 and hard is False:
+            return True
+        if team_setting.fixed_team_use_select == 0 and hard is True:
+            return True
+    return False
+
+
+def run_mirror_only(
+    *,
+    max_rounds: int | None = None,
+    stop_event: Event | None = None,
+    hooks: TaskHooks | None = None,
+) -> tuple[str, int, str]:
+    """定向执行镜牢任务，不触发日常、购体、关机或退出主程序。"""
+    active_hooks = hooks or get_task_hooks()
+    cfg.normalize_and_sync_team_state(persist=False)
+    if not _has_eligible_mirror_team() or not cfg.teams_active_queue:
+        return "no_eligible_team", 0, "当前没有可用的镜牢队伍，请先在队伍设置中勾选适配难度的队伍。"
+
+    mir_times = cfg.set_mirror_count if max_rounds is None else max(0, int(max_rounds))
+    if max_rounds is None and cfg.infinite_dungeons:
+        mir_times = 9999
+    if cfg.save_rewards and cfg.hard_mirror:
+        mir_times = min(mir_times, 1) if mir_times > 0 else 1
+        log.info("启用了保存困牢奖励，将只执行一次困牢，并且不结算")
+
+    if mir_times <= 0:
+        return "completed", 0, "目标镜牢局数为 0，无需执行。"
+
+    finish_times = 0
+    try:
+        init_game()
+        _warn_if_game_monitor_hdr_enabled(active_hooks)
+        path_manager.initialize_paths()
+        auto.clear_img_cache()
+        retry_monitor.start()
+
+        if active_hooks.on_mirror_progress is not None:
+            active_hooks.on_mirror_progress(0, mir_times)
+
+        while mir_times > 0:
+            if stop_event is not None and stop_event.is_set():
+                return "user_cancelled", finish_times, "已按请求停止镜牢值守。"
+            if not _has_eligible_mirror_team() or not cfg.teams_active_queue:
+                return "no_eligible_team", finish_times, "剩余轮次缺少可用镜牢队伍。"
+
+            team_num = cfg.teams_active_queue[0]
+            team_setting = cfg.config.teams[f"{team_num}"]
+            if team_setting.fixed_team_use:
+                if (team_setting.fixed_team_use_select == 0 and not cfg.hard_mirror) or (
+                    team_setting.fixed_team_use_select == 1 and cfg.hard_mirror
+                ):
+                    cfg.rotate_team_queue()
+                    continue
+
+            mirror_result = onetime_mir_process(team_setting, team_num)
+            if mirror_result:
+                cfg.rotate_team_queue()
+                mir_times -= 1
+                if cfg.hard_mirror and cfg.auto_hard_mirror:
+                    chance = cfg.hard_mirror_chance - 1
+                    cfg.set_value("hard_mirror_chance", chance)
+                    if chance == 0:
+                        cfg.set_value("hard_mirror", False)
+                finish_times += 1
+                if active_hooks.on_mirror_progress is not None:
+                    active_hooks.on_mirror_progress(finish_times, mir_times)
+                log.info(f"定向镜牢已完成 {finish_times} 局")
+                # 先结算已完成的本局，再检查协作停止，避免丢掉刚打完的局数。
+                if stop_event is not None and stop_event.is_set():
+                    return "user_cancelled", finish_times, "已完成本局并按请求停止镜牢值守。"
+            else:
+                if stop_event is not None and stop_event.is_set():
+                    return "user_cancelled", finish_times, "已按请求停止镜牢值守。"
+                return "transient_failure", finish_times, "单局镜牢未能正常完成。"
+
+        return "completed", finish_times, f"定向镜牢已完成 {finish_times} 局。"
+    finally:
+        retry_monitor.stop()
+        if active_hooks.on_mirror_finished is not None:
+            active_hooks.on_mirror_finished()
+        if cfg.set_reduce_miscontact and not cfg.simulator:
+            screen.reset_win(activate=False)
+
+
 def script_task(hooks: TaskHooks | None = None) -> None | int:
     active_hooks = hooks or get_task_hooks()
     start_time = time()

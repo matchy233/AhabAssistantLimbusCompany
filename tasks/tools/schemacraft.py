@@ -282,19 +282,34 @@ class SchemacraftRunner:
         self.node_timing: NodeTiming | None = None
         self.map_since: float | None = None
         self.inactive_since: float | None = None
+        self.finish_reason: str | None = None
+        self.last_error: str | None = None
+        self.waiting_for_foreground = False
 
     def _emit_status(self, message: str) -> None:
         if self._on_status is not None:
             self._on_status(message)
 
     def run(self):
+        self.finish_reason = None
+        self.last_error = None
         try:
             self._play()
         except Exception as error:
             log.exception("图式构筑运行出错")
+            self.last_error = str(error)
+            self.finish_reason = self._classify_error_reason(error)
             self._emit_status(f"图式构筑已停止（{error}）")
         finally:
+            self.waiting_for_foreground = False
             self.log_node(interrupted=True)
+
+    @staticmethod
+    def _classify_error_reason(error: Exception) -> str:
+        msg = str(error)
+        if any(keyword in msg for keyword in ("超过", "连接超时", "游戏窗口已关闭", "前台")):
+            return "transient_failure"
+        return "fatal_failure"
 
     def _play(self):
         hwnd = None
@@ -339,12 +354,14 @@ class SchemacraftRunner:
             if hwnd is not None and (screen.handle.hwnd != hwnd or not win32gui.IsWindow(hwnd)):
                 raise RuntimeError("游戏窗口已关闭")
             if require_foreground and not screen.handle.isActive:
+                self.waiting_for_foreground = True
                 if self.inactive_since is None:
                     self.inactive_since = monotonic()
                     log.info("图式构筑：等待游戏窗口回到前台")
                     self._emit_status("等待游戏窗口回到前台")
                 self.stop_requested.wait(0.75)
                 continue
+            self.waiting_for_foreground = False
             if self.inactive_since is not None:
                 foreground_wait = monotonic() - self.inactive_since
                 last_progress += foreground_wait
@@ -423,12 +440,15 @@ class SchemacraftRunner:
                 if action and (action != last_action or repeat_click):
                     label, position = action
                     if position is None:
+                        self.finish_reason = "limit_reached"
                         log.info(f"图式构筑：{label}")
                         self._emit_status(label)
                         return
                     if self.stop_requested.is_set():
                         break
-                    if hwnd is None or (screen.handle.hwnd == hwnd and (not require_foreground or screen.handle.isActive)):
+                    if hwnd is None or (
+                        screen.handle.hwnd == hwnd and (not require_foreground or screen.handle.isActive)
+                    ):
                         self.perform_action(position, width, height, steam=hwnd is not None)
                         self._emit_status(label)
                         log.info(f"图式构筑：{label}")
@@ -461,6 +481,8 @@ class SchemacraftRunner:
             if monotonic() - last_progress > timeout:
                 raise RuntimeError(f"等待下一步超过 {timeout} 秒。请查看游戏当前画面，再点开始可继续")
             self.stop_requested.wait(0.75)
+        if self.finish_reason is None:
+            self.finish_reason = "user_cancelled" if self.stop_requested.is_set() else "completed"
         self._emit_status("图式构筑已停止")
 
     def perform_action(self, position, width, height, *, steam):
@@ -587,9 +609,8 @@ class SchemacraftRunner:
                 if self.team_sliver_tab is None:
                     id_area = self._id_tab_area(frame)
                     for x, y in self._id_sliver_tabs(frame, id_area):
-                        if (
-                            frame.blue_fraction((x - 145, 405, x + 45, 427)) > 0.15
-                            and frame.card_tab_selected((x - 144, y), (x, y))
+                        if frame.blue_fraction((x - 145, 405, x + 45, 427)) > 0.15 and frame.card_tab_selected(
+                            (x - 144, y), (x, y)
                         ):
                             self.team_sliver_tab = (x, y)
                             break

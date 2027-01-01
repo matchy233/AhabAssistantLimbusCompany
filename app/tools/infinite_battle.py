@@ -54,6 +54,7 @@ class InfiniteBattles(QWidget):
         super().__init__()
 
         self.worker = None
+        self.can_start = None
 
         # 关闭时删除自身，不影响其他窗口/应用
         self.setAttribute(Qt.WA_DeleteOnClose, True)
@@ -124,6 +125,9 @@ class InfiniteBattles(QWidget):
     def start_battle(self):
         """启动战斗工作线程"""
         if self.worker is None or not self.worker.isRunning():
+            if self.can_start is not None and not self.can_start():
+                self.status_label.setText("状态：请先停止主任务或安吉拉值守")
+                return
             self.worker = BattleWorker(
                 defense=self.defense_box.isChecked(),
                 defense_on_turn1=self.defense_on_turn1_box.isChecked(),

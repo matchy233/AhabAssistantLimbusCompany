@@ -23,7 +23,7 @@ from module.my_error.my_error import (
 )
 from module.system_actions import apply_power_keep_awake
 from tasks.base.retry_monitor import retry_monitor
-from tasks.base.script_task_scheme import script_task
+from tasks.base.script_task_scheme import run_mirror_only, script_task
 from tasks.base.task_hooks import TaskHooks
 
 
@@ -66,20 +66,45 @@ def create_ui_task_hooks() -> TaskHooks:
 
 
 class my_script_task(QThread):
-    def __init__(self, hooks: TaskHooks | None = None):
+    def __init__(
+        self,
+        hooks: TaskHooks | None = None,
+        *,
+        run_mode: str = "all",
+        max_rounds: int | None = None,
+        stop_event: Event | None = None,
+    ):
         super().__init__()
         self.mutex = QMutex()
         self._hooks = hooks or create_ui_task_hooks()
+        self._run_mode = run_mode
+        self._max_rounds = max_rounds
+        self._stop_event = stop_event or Event()
+        self.exception: BaseException | None = None
+        self.exit_reason: str | None = None
+        self.exit_message: str = ""
+        self.completed_rounds: int = 0
+        self.forced_terminated: bool = False
+
+    def request_stop(self) -> None:
+        """发出协作式停止信号，优先让循环在安全边界自行退出。"""
+        self._stop_event.set()
 
     def run(self):
         self.mutex.lock()
 
         try:
             self._run()
+        except userStopError as e:
+            self.exception = e
+            self.exit_reason = "user_cancelled"
+            self.exit_message = str(e)
+        except unableToFindTeamError as e:
+            self.exception = e
+            self.exit_reason = "no_eligible_team"
+            self.exit_message = str(e)
         except (
             ConnectionError,
-            userStopError,
-            unableToFindTeamError,
             unexpectNumError,
             cannotOperateGameError,
             netWorkUnstableError,
@@ -90,14 +115,21 @@ class my_script_task(QThread):
             withOutAdminError,
         ) as e:
             self.exception = e
+            self.exit_reason = "transient_failure"
+            self.exit_message = str(e)
         except Exception as e:
             self.exception = e
+            self.exit_reason = "fatal_failure"
+            self.exit_message = str(e)
             log.exception("脚本线程执行失败")
         finally:
             retry_monitor.stop()
             self.mutex.unlock()
 
     def terminate(self):
+        self.forced_terminated = True
+        self.exit_reason = "forced_terminated"
+        self._stop_event.set()
         retry_monitor.stop()
         super().terminate()
         # TerminateThread 不会释放被杀线程持有的 RLock,换新锁防止后续任务取锁永久阻塞
@@ -108,7 +140,18 @@ class my_script_task(QThread):
         try:
             if keep_awake_enabled:
                 apply_power_keep_awake(True)
+            if self._run_mode == "mirror_only":
+                reason, completed, detail = run_mirror_only(
+                    max_rounds=self._max_rounds,
+                    stop_event=self._stop_event,
+                    hooks=self._hooks,
+                )
+                self.exit_reason = reason
+                self.completed_rounds = completed
+                self.exit_message = detail
+                return
             ret = script_task(hooks=self._hooks)
+            self.exit_reason = "completed"
             if ret == 0:
                 mediator.kill_signal.emit()
         finally:

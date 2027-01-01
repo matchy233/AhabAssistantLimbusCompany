@@ -43,6 +43,7 @@ class ProductionModule(QWidget):
         super().__init__()
 
         self.worker = None
+        self.can_start = None
 
         # 关闭时删除自身，不影响其他窗口/应用
         self.setAttribute(Qt.WA_DeleteOnClose, True)
@@ -96,6 +97,9 @@ class ProductionModule(QWidget):
     def start_production(self):
         """启动生产工作线程"""
         if self.worker is None or not self.worker.isRunning():
+            if self.can_start is not None and not self.can_start():
+                self.status_label.setText("状态：请先停止主任务或安吉拉值守")
+                return
             self.worker = ProductionWork(self.kill_game_box.isChecked())
             self.worker.finished.connect(self.on_production_finished)
             self.worker.production_executed.connect(self.on_production_executed)
