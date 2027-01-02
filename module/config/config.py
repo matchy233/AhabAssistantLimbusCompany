@@ -38,29 +38,57 @@ class Config:
         # example.yaml：既是带注释的模板，也是默认值的唯一来源
         self.example_path = Path(example_path)
         self.backup_path = Path(backup_path)
+        self._writable: bool | None = None
+        self._version: str | None = None
+        self._defaults: dict[str, Any] = {}
+        self._config: ConfigModel | None = None
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._config is not None
+
+    @property
+    def writable(self) -> bool:
+        if self._writable is None:
+            raise RuntimeError("配置尚未初始化，读取 'writable' 前需要先调用 init_config()")
+        return self._writable
+
+    @property
+    def version(self) -> str:
+        if self._version is None:
+            raise RuntimeError("配置尚未初始化，读取 'version' 前需要先调用 init_config()")
+        return self._version
+
+    @property
+    def config(self) -> ConfigModel:
+        if self._config is None:
+            raise RuntimeError("配置尚未初始化，读取 'config' 前需要先调用 init_config()")
+        return self._config
 
     def load(self, writable: bool) -> None:
-        if "config" in self.__dict__:
+        if self._config is not None:
             raise RuntimeError("配置已加载，重复加载会丢掉还没保存的修改")
-        self.writable = writable
+        self._writable = writable
         # 之后切换工作目录也要写回同一个文件
         self.config_path = self.config_path.resolve()
         self.example_path = self.example_path.resolve()
         self.backup_path = self.backup_path.resolve()
 
-        # 加载版本信息
-        self.version = self._load_version(self.version_path)
-
-        # 默认值全部来自 example.yaml（单一来源）；ConfigModel 只负责类型与校验，不再硬编码默认值
-        self._defaults: dict = self._load_default_config()
-        self.config = ConfigModel(**self._defaults)
-
-        # 加载实际配置，此方法会根据实际配置覆盖默认配置
         try:
+            # 加载版本信息
+            self._version = self._load_version(self.version_path)
+
+            # 默认值全部来自 example.yaml（单一来源）；ConfigModel 只负责类型与校验，不再硬编码默认值
+            self._defaults = self._load_default_config()
+            self._config = ConfigModel(**self._defaults)
+
+            # 加载实际配置，此方法会根据实际配置覆盖默认配置
             self._load_config()
         except BaseException:
-            # 此时 config 里是默认值，不能让业务代码读到
-            del self.config
+            # 失败时恢复未加载状态，避免暴露默认值或半初始化的 writable/version
+            self._config = None
+            self._writable = None
+            self._version = None
             raise
         log.debug(f"配置文件已加载，版本号：{self.version}, 配置版本: {self.get_value('config_version', '未知')}")
         if writable:
@@ -282,7 +310,7 @@ class Config:
                     loaded_config["config_version"] = self.config.config_version
                     self._old_version_cfg_upgrade(saved_version, loaded_config)
                 # 使用更新后的配置初始化 Config 对象
-                self.config = ConfigModel(**{**self._defaults, **loaded_config})
+                self._config = ConfigModel(**{**self._defaults, **loaded_config})
                 queue_in_loaded_config = loaded_config.get("teams_active_queue")
                 if queue_in_loaded_config is None:
                     normalized_queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
@@ -583,7 +611,7 @@ class Config:
             with open(path, "r", encoding="utf-8") as file:
                 loaded_config = self.yaml.load(file)
             if loaded_config:
-                self.config = ConfigModel(**{**self._defaults, **loaded_config})
+                self._config = ConfigModel(**{**self._defaults, **loaded_config})
                 queue_in_loaded_config = loaded_config.get("teams_active_queue")
                 if queue_in_loaded_config is None:
                     normalized_queue = self._normalize_team_queue(self.migrate_legacy_team_queue())
@@ -688,9 +716,9 @@ class Config:
 
     def __getattr__(self, name):
         """允许通过属性访问配置项的值"""
-        if "config" not in self.__dict__:
+        if self._config is None:
             raise RuntimeError(f"配置尚未初始化，读取 {name!r} 前需要先调用 init_config()")
-        if hasattr(self.config, name):
+        if hasattr(self._config, name):
             return self.get_value(name)
         raise AttributeError(f"'{type(self).__name__}' 对象没有属性 ‘{name}'")
 
@@ -702,22 +730,46 @@ class ThemePackList:
         # 获取用户的配置文件路径
         self.theme_pack_list_path = theme_pack_list_path
         self.theme_pack_weight_path = Path(theme_pack_weight_path)
+        self._writable: bool | None = None
+        self._config: dict[str, Any] | None = None
+        # 只读进程本应写盘的内容，load_config 优先读这里；None 表示已删除
+        self._unwritten: dict[Path, dict[str, Any] | None] = {}
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._config is not None
+
+    @property
+    def writable(self) -> bool:
+        if self._writable is None:
+            raise RuntimeError("主题包名单尚未初始化，读取 'writable' 前需要先调用 init_config()")
+        return self._writable
+
+    @property
+    def config(self) -> dict[str, Any]:
+        if self._config is None:
+            raise RuntimeError("主题包名单尚未初始化，读取 'config' 前需要先调用 init_config()")
+        return self._config
 
     def load(self, writable: bool) -> None:
-        if "config" in self.__dict__:
+        if self._config is not None:
             raise RuntimeError("主题包名单已加载，不能重复加载")
-        self.writable = writable
+        self._writable = writable
+        self._unwritten = {}
         # 之后切换工作目录也要写回同一个文件
         self.theme_pack_list_path = str(Path(self.theme_pack_list_path).resolve())
         self.theme_pack_weight_path = self.theme_pack_weight_path.resolve()
-        # 只读进程本应写盘的内容，load_config 优先读这里；None 表示已删除
-        self._unwritten: dict[Path, dict[str, Any] | None] = {}
-        # 读取默认配置作为同步模板
-        default_config = self._load_default_config(self.example_path)
-        # 先同步全局和队伍配置文件，再从全局配置文件加载 self.config
-        self._sync_team_weight_configs(default_config)
-        loaded_config = self.load_config(self.theme_pack_list_path)
-        self.config = copy.deepcopy(loaded_config) if loaded_config else copy.deepcopy(default_config)
+        try:
+            # 读取默认配置作为同步模板
+            default_config = self._load_default_config(self.example_path)
+            # 先同步全局和队伍配置文件，再从全局配置文件加载 self._config
+            self._sync_team_weight_configs(default_config)
+            loaded_config = self.load_config(self.theme_pack_list_path)
+            self._config = copy.deepcopy(loaded_config) if loaded_config else copy.deepcopy(default_config)
+        except BaseException:
+            self._writable = None
+            self._unwritten = {}
+            raise
 
     def build_setting_key(self, hard_mode: bool, language: str | None) -> list[str]:
         """构建配置项键名列表。开启困难模式时同时返回普通和困难键。"""
@@ -765,7 +817,8 @@ class ThemePackList:
             return
 
         target_path = Path(self.build_team_weight_path(team_num))
-        if self._unwritten.get(target_path, target_path.exists()):
+        exists = self._unwritten[target_path] is not None if target_path in self._unwritten else target_path.exists()
+        if exists:
             return
 
         self.save_config(path=str(target_path), config_data=copy.deepcopy(self.config))
@@ -913,10 +966,10 @@ class ThemePackList:
 
     def __getattr__(self, attr: str):
         """允许通过属性访问配置项的值"""
-        if "config" not in self.__dict__:
+        if self._config is None:
             raise RuntimeError(f"主题包名单尚未初始化，读取 {attr!r} 前需要先调用 init_config()")
-        if attr in self.config:
-            value = self.config[attr]
+        if attr in self._config:
+            value = self._config[attr]
             if isinstance(value, (list, dict, set)):
                 return copy.deepcopy(value)
             return value

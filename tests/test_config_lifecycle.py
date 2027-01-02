@@ -50,6 +50,8 @@ def _worker_failed_init_then_retry(workdir: str) -> dict[str, str | int | bool]:
     with pytest.raises(RuntimeError):
         _ = cfg.config
     with pytest.raises(RuntimeError):
+        _ = cfg.writable
+    with pytest.raises(RuntimeError):
         theme_list.get_value("preferred_thresholds")
 
     writers_after_fail = _writer_thread_count()
