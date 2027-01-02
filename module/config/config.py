@@ -9,6 +9,14 @@ from typing import Any, Optional
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from ruamel.yaml import YAML, YAMLError
 
+from module import (
+    CONFIG_PATH,
+    EXAMPLE_PATH,
+    THEME_PACK_LIST_EXAMPLE_PATH,
+    THEME_PACK_LIST_PATH,
+    THEME_PACK_WEIGHT_PATH,
+    VERSION_PATH,
+)
 from module.after_completion_types import (
     LEGACY_AFTER_COMPLETION_TO_CONFIG,
     POWER_ACTION_NONE,
@@ -974,3 +982,18 @@ class ThemePackList:
                 return copy.deepcopy(value)
             return value
         raise AttributeError(f"'{type(self).__name__}' 对象没有属性 ‘{attr}'")
+
+
+cfg = Config(VERSION_PATH, EXAMPLE_PATH, CONFIG_PATH)
+
+theme_list = ThemePackList(THEME_PACK_LIST_EXAMPLE_PATH, THEME_PACK_LIST_PATH, THEME_PACK_WEIGHT_PATH)
+
+
+def init_config(writable: bool) -> None:
+    """由应用入口调用。writable=False 的进程照常读取、迁移和恢复配置，但只改内存，不写任何用户配置文件。"""
+    if cfg.is_loaded and theme_list.is_loaded:
+        if cfg.writable != writable or theme_list.writable != writable:
+            raise RuntimeError(f"配置已以 writable={cfg.writable} 初始化，不能改为 writable={writable}")
+        return
+    cfg.load(writable)
+    theme_list.load(writable)
