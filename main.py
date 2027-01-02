@@ -42,6 +42,8 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
 from app.common.log_dispatcher import attach_ui_logging, translate_logger_message
+from app.language_manager import LanguageManager
+from app.my_app import MainWindow
 from module.config import cfg, init_config
 from module.logger import log
 from module.logger.my_log import Logger
@@ -113,9 +115,6 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)
     app.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings)
-
-    from app.language_manager import LanguageManager
-    from app.my_app import MainWindow
 
     lang_manager = LanguageManager()
     lang = lang_manager.init_language()
